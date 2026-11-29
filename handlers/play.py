@@ -66,7 +66,8 @@ async def _on_now_playing(chat_id: int, track: Track):
     if track.queued_mid:  # the "queued #02" card is obsolete once the song plays
         mid, track.queued_mid = track.queued_mid, 0
         await ui.delete(chat_id, mid)
-    await logchat.event(f"▶️ <b>{esc(track.title)}</b> in {await logchat.where(chat_id)}")
+    via = f" · via <b>{esc(track.via)}</b>" if track.via else ""
+    await logchat.event(f"▶️ <b>{esc(track.title)}</b>{via} in {await logchat.where(chat_id)}")
 
 
 async def _on_notice(chat_id: int, key: str):
