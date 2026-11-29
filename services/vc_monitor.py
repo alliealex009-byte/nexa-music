@@ -23,10 +23,9 @@ async def assistant_muted(chat_id: int, parts=None) -> bool | None:
         return None
     for p in parts:
         if getattr(p, "user_id", None) == me:
-            by_admin = bool(getattr(p, "muted_by_admin", False))
-            self_muted = bool(getattr(p, "muted", False)) and chat_id not in player.muted and chat_id not in player.manual_paused \
-                and chat_id not in player.auto_paused
-            return by_admin or self_muted
+            # Only a real admin mute counts. The plain "muted" flag also flips on by itself while a remote stream
+            # (JioSaavn) buffers or reconnects, which used to pause the music for no reason.
+            return bool(getattr(p, "muted_by_admin", False))
     return False
 
 
@@ -55,7 +54,7 @@ async def tick(now: float | None = None) -> list[tuple[int, str]]:
         forget(gone)
     for chat_id in active:
         settings = await groups_db.get_settings(chat_id)
-        muted = await assistant_muted(chat_id)
+        muted = await assistant_muted(chat_id) if config.VC_MUTE_PAUSE else None
         if muted and chat_id not in player.manual_paused:
             if chat_id not in _mute_paused and await player.auto_pause(chat_id):
                 _mute_paused.add(chat_id)
@@ -89,6 +88,8 @@ async def tick(now: float | None = None) -> list[tuple[int, str]]:
             forget(chat_id)
             actions.append((chat_id, "stopped"))
             await player._notice(chat_id, "idle_stopped")
+    for chat_id, what in actions:
+        log.info("voice-chat monitor: %s in %s", what, chat_id)
     return actions
 
 

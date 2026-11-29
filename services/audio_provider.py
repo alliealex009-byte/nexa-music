@@ -276,7 +276,7 @@ async def prefetch(track: Track):
     try:
         src = await get_source(track)
         if src:
-            _warm[key] = (time.time(), src)
+            _warm[key] = (time.time(), src, track.via)
             for k in [k for k, (t, _) in _warm.items() if time.time() - t > 1800]:
                 _warm.pop(k, None)
     except Exception:
@@ -289,10 +289,13 @@ async def get_source(track: Track) -> str | None:
     """Returns a URL or local path for ffmpeg, or None if the track can't be played."""
     hit = _warm.pop(track.url, None) if track.url else None
     if hit and time.time() - hit[0] < 1800 and (hit[1].startswith("http") or os.path.exists(hit[1])):
+        track.via = hit[2] if len(hit) > 2 else track.via
         return hit[1]
     if track.source == "file":
+        track.via = "Telegram file"
         return track.stream_url if os.path.exists(track.stream_url) else None
     if track.source == "saavn":
+        track.via = "JioSaavn"
         sid = track.url.removeprefix("saavn:")
         return await saavn.stream_url(sid) or track.stream_url or None
     if track.source == "query":
@@ -305,6 +308,7 @@ async def get_source(track: Track) -> str | None:
     track.error = ""
     src = await _saavn_first(track)
     if src:
+        track.via = "JioSaavn"
         return src
     # one resolution per video at a time: a prefetch and a real play of the same song share the download
     key = (track.url, bool(track.video))
@@ -317,9 +321,12 @@ async def get_source(track: Track) -> str | None:
     track.error = err
     if src:
         track.error = ""
+        track.via = "YouTube (cached file)" if not src.startswith("http") else "YouTube"
         return src
     src = await _saavn_fallback(track)
     track.error = "" if src else (err or "failed")
+    if src:
+        track.via = "JioSaavn (YouTube failed)"
     return src
 
 
