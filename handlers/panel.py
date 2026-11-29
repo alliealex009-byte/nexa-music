@@ -58,7 +58,7 @@ async def render(page: str) -> tuple[str, list]:
         return "💎 <b>Premium users</b>\nGrant or revoke premium (more playlists).", kb.premium_menu()
     return (
         f"🛠 <b>{esc(config.BOT_NAME)} — owner panel</b>\nEverything you can manage lives here. Pick a tool:",
-        kb.home(logchat.enabled(), config.ENABLE_VPLAY),
+        kb.home(logchat.enabled(), config.ENABLE_VPLAY, config.SAAVN_FIRST),
     )
 
 
@@ -122,6 +122,10 @@ async def own_cb(client, q):
         config.ENABLE_VPLAY = not config.ENABLE_VPLAY
         await cred.set_kv("vplay_enabled", "1" if config.ENABLE_VPLAY else "0")
         return await _answer(q, page("home"), "Video play " + ("on" if config.ENABLE_VPLAY else "off"))
+    elif area == "saavn":
+        config.SAAVN_FIRST = not config.SAAVN_FIRST
+        await cred.set_kv("saavn_first", "1" if config.SAAVN_FIRST else "0")
+        return await _answer(q, page("home"), "JioSaavn first " + ("on" if config.SAAVN_FIRST else "off"))
     elif area == "logger":
         await logchat.set_enabled(not logchat.enabled())
         return await _answer(q, page("home"), "Logger " + ("on" if logchat.enabled() else "off"))

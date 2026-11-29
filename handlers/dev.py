@@ -95,3 +95,40 @@ async def logger_cmd(client, message):
                             "<code>/logger on|off</code> · <code>/logger set -100123…</code> (channel id) · "
                             "<code>/logger test</code> · <code>/logger reset</code>\n"
                             "Or put <code>LOG_CHAT_ID=-100…</code> in .env. The bot must be an admin of the channel.")
+
+
+@Client.on_message(filters.command("backup"))
+@owner_cmd
+async def backup_cmd(client, message):
+    """Send a consistent copy of the database to the owner (also kept in data/backups)."""
+    from services import health
+
+    try:
+        path = await asyncio.to_thread(health.backup_now)
+    except Exception as e:
+        return await ui.reply(message, f"❌ Backup failed: <code>{esc(type(e).__name__)}: {esc(str(e)[:150])}</code>")
+    await client.send_document(message.chat.id, path, caption="💾 Database backup. To restore: reply to this file with /restore")
+
+
+@Client.on_message(filters.command("restore"))
+@owner_cmd
+async def restore_cmd(client, message):
+    """Reply to a backup .db file with /restore. It is checked, staged and swapped in at the next restart."""
+    from services import health
+
+    doc = message.reply_to_message.document if message.reply_to_message else None
+    if not doc:
+        return await ui.reply(message, "Reply to a backup <b>.db</b> file with /restore.")
+    path = await client.download_media(doc, file_name=config.DB_PATH + ".incoming")
+    problem = await asyncio.to_thread(health.valid_backup, path)
+    if problem:
+        import os
+
+        os.remove(path)
+        return await ui.reply(message, f"❌ That file can't be used: {esc(problem)}.")
+    import os
+
+    os.replace(path, config.DB_PATH + ".restore")
+    await ui.reply(message, "✅ Backup accepted. Restarting to apply it…")
+    await asyncio.sleep(1)
+    os._exit(1)  # Docker (restart: unless-stopped) brings the bot back with the restored data

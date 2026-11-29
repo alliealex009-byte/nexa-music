@@ -10,7 +10,7 @@ from database import groups as groups_db
 from keyboards.inline import player_controls, search_results
 from services import logchat, music_search, nowplaying, player, queue_manager, ui
 from services.models import Track
-from utils import guards
+from utils import guards, permissions, ratelimit
 from utils.guards import Ctx, group_cmd, query_of, with_silent
 from utils.permissions import can_play
 from utils.text import esc, fmt_duration
@@ -136,8 +136,9 @@ async def _telegram_track(client: Client, reply: Message, video: bool) -> Track 
     size_mb = (getattr(media, "file_size", 0) or 0) / 2**20
     if size_mb > config.MAX_TG_FILE_MB:
         return f"❌ That file is {size_mb:.0f} MB; the limit is {config.MAX_TG_FILE_MB} MB."
-    os.makedirs(config.CACHE_DIR, exist_ok=True)
-    path = await client.download_media(reply, file_name=config.CACHE_DIR + "/")
+    tg_dir = os.path.join(config.CACHE_DIR, "tg")  # kept apart: these can't be re-downloaded like YouTube songs
+    os.makedirs(tg_dir, exist_ok=True)
+    path = await client.download_media(reply, file_name=tg_dir + "/")
     if not path:
         return "❌ Couldn't download that file."
     title = getattr(media, "title", None) or getattr(media, "file_name", None) or "Telegram file"
@@ -253,6 +254,14 @@ async def do_play(client: Client, message: Message, ctx: Ctx, *, video=False, fo
     query = "" if media and len(message.command) == 1 else query_of(message)
     if not query and not media:
         return await ui.reply(message, ctx.t("usage_play"))
+
+    if message.from_user and message.from_user.id != config.OWNER_ID and not await permissions.message_is_privileged(client, message):
+        wait = ratelimit.wait_time(("play", chat_id, message.from_user.id), config.PLAY_LIMIT, config.PLAY_WINDOW)
+        if wait:
+            return await ui.reply(message, f"⏳ Slow down — try again in {wait}s.")
+        if queue_manager.count_by(chat_id, message.from_user.id) >= config.MAX_PER_USER_QUEUE:
+            return await ui.reply(message, f"📋 You already have {config.MAX_PER_USER_QUEUE} songs waiting. "
+                                           "Let some play first.")
 
     await groups_db.add_group(chat_id, message.chat.title or "", groups_db.kind_of(message.chat))
     progress = await ui.reply(message, ctx.t("searching"))
