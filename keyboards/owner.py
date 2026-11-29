@@ -98,10 +98,12 @@ def helpers_menu(helpers, can_add: bool):
     if can_add:
         rows.append([b("📱 Add by phone number", "own:h:phone", style="success"),
                      b("🔑 Add session string", "own:h:add", style="primary")])
+    rows.append([b("🔎 Check helpers", "own:h:check", style="success")])
     rows.append([b("🎨 Set names/bio/photo (slow & careful)", "own:h:brand", style="primary")])
     for h in helpers:
         if h.source == "db":
-            rows.append([b(f"🗑 Remove helper #{h.index}", f"own:h:rm:{h.index}", style="danger")])
+            rows.append([b(f"🗑 Remove #{h.index}", f"own:h:rm:{h.index}", style="danger"),
+                         b(f"⛔ Force remove #{h.index}", f"own:h:rmf:{h.index}", style="danger")])
     rows.append([BACK])
     return rows
 
