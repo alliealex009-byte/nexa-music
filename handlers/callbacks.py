@@ -87,6 +87,14 @@ async def queue_play_now_cb(client: Client, q: CallbackQuery):
     await player.play_now(chat_id, [track])
 
 
+async def _safe_answer(q, *args, **kw):
+    """Button answers expire after a few seconds; a late or repeated answer must never raise."""
+    try:
+        return await q.answer(*args, **kw)
+    except Exception as e:
+        log.info("callback answer skipped: %s", type(e).__name__)
+
+
 @Client.on_callback_query(filters.regex(r"^ctl:"))
 async def control_cb(client: Client, q: CallbackQuery):
     chat_id = q.message.chat.id
@@ -95,63 +103,63 @@ async def control_cb(client: Client, q: CallbackQuery):
     msg_id = q.message.id
 
     if action == "queue":
-        return await q.answer(_short(queue_text(chat_id)), show_alert=True)
+        return await _safe_answer(q, _short(queue_text(chat_id)), show_alert=True)
     if action == "lyrics":
         cur = queue_manager.current(chat_id)
         if not cur:
-            return await q.answer("Nothing is playing.", show_alert=True)
+            return await _safe_answer(q, "Nothing is playing.", show_alert=True)
         if not settings["lyrics"]:
-            return await q.answer("Lyrics are turned off in this group. An admin can enable them in /settings.",
+            return await _safe_answer(q, "Lyrics are turned off in this group. An admin can enable them in /settings.",
                                   show_alert=True)
-        await q.answer("Fetching lyrics…")
+        await _safe_answer(q, "Fetching lyrics…")
         return await send_lyrics(chat_id, cur.title)
     if action in ("more", "back"):
         await _rerender(q, settings, more=action == "more")
-        return await q.answer()
+        return await _safe_answer(q, )
 
     if not await can_control_uid(client, chat_id, q.from_user.id, settings):
-        return await q.answer("Only admins or authorized users can do this.", show_alert=True)
+        return await _safe_answer(q, "Only admins or authorized users can do this.", show_alert=True)
     cur = queue_manager.current(chat_id)
     if cur is None and action != "stop":
-        return await q.answer("Nothing is playing.", show_alert=True)
+        return await _safe_answer(q, "Nothing is playing.", show_alert=True)
     try:
         if action == "pause":
             ok = await player.pause(chat_id)
-            await q.answer("Paused" if ok else "Couldn't pause — try /skip or /play again", show_alert=not ok)
+            await _safe_answer(q, "Paused" if ok else "Couldn't pause — try /skip or /play again", show_alert=not ok)
         elif action == "resume":
             ok = await player.resume(chat_id)
-            await q.answer("Resumed" if ok else "Couldn't resume — try /skip or /play again", show_alert=not ok)
+            await _safe_answer(q, "Resumed" if ok else "Couldn't resume — try /skip or /play again", show_alert=not ok)
         elif action == "skip":
-            nxt = await player.skip(chat_id)
-            await q.answer("Skipped" if nxt else "Queue finished")
+            await _safe_answer(q, "⏭ Skipping…")  # answer first: a slow download would make the button id expire
+            await player.skip(chat_id)
         elif action == "stop":
             await player.stop(chat_id)
-            await q.answer("Stopped")
+            await _safe_answer(q, "Stopped")
         elif action in ("seekb", "seekf"):
             new = await player.seek(chat_id, -10 if action == "seekb" else 10)
-            await q.answer("Can't seek here" if new is None else f"At {new // 60}:{new % 60:02d}")
+            await _safe_answer(q, "Can't seek here" if new is None else f"At {new // 60}:{new % 60:02d}")
         elif action in ("mute", "unmute"):
             ok = await (player.mute if action == "mute" else player.unmute)(chat_id)
             await _rerender(q, settings)
-            await q.answer(("Muted" if action == "mute" else "Unmuted") if ok else "Couldn't do that", show_alert=not ok)
+            await _safe_answer(q, ("Muted" if action == "mute" else "Unmuted") if ok else "Couldn't do that", show_alert=not ok)
         elif action == "loop":
             nxt_mode = {"off": "track", "track": "queue", "queue": "off"}[queue_manager.loop_mode(chat_id)]
             queue_manager.set_loop(chat_id, nxt_mode)
             await _rerender(q, settings)
-            await q.answer(f"Loop: {nxt_mode}")
+            await _safe_answer(q, f"Loop: {nxt_mode}")
         elif action == "shuffle":
             n = queue_manager.shuffle(chat_id)
-            await q.answer(f"Shuffled {n} tracks" if n else "The queue is empty")
+            await _safe_answer(q, f"Shuffled {n} tracks" if n else "The queue is empty")
         elif action == "autoplay":
             await groups_db.set_setting(chat_id, "autoplay", not settings["autoplay"])
             settings = await groups_db.get_settings(chat_id)
             await _rerender(q, settings)
-            await q.answer("Autoplay " + ("on" if settings["autoplay"] else "off"))
+            await _safe_answer(q, "Autoplay " + ("on" if settings["autoplay"] else "off"))
         else:
-            await q.answer()
+            await _safe_answer(q, )
     except Exception:
         log.exception("control button failed")
-        await q.answer("That didn't work.", show_alert=True)
+        await _safe_answer(q, "That didn't work.", show_alert=True)
 
 
 def _in_more_page(q: CallbackQuery) -> bool:
