@@ -17,6 +17,10 @@ PAGES = {
         "other playback commands for the same effect\n"
         "/search [song] — pick from results\n"
         "/lyrics [song] — lyrics of the current (or named) song\n"
+        "/top — the group's most played songs · /voteskip — vote to skip\n"
+        "/like — save this song to your favourites · /playfav — play them · /favorites — list them\n"
+        "/sleep [minutes] — stop the music later · /replay — play the last song again\n"
+        "/history · /mystats — your recent songs and stats · /invite — add me to a group\n"
         "<i>Reply to an audio/video file with /play to play it.</i>"
     ),
     "admin": (

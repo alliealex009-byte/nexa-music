@@ -11,6 +11,7 @@ class Track:
     requested_name: str = ""
     # "youtube" (anything yt-dlp can open) | "saavn" | "file" (Telegram file) | "query" (resolved when played)
     source: str = "youtube"
+    took: float = 0.0  # seconds from request to first sound (log channel)
     via: str = ""  # where the audio really came from: YouTube / JioSaavn / Telegram file (for the log channel)
     stream_url: str = ""  # direct audio URL (JioSaavn) or local path (Telegram file)
     video: bool = False  # play as video in the video chat

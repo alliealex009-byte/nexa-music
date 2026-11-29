@@ -420,7 +420,29 @@ def _media(src: str, video: bool, seek: int = 0):
     return MediaStream(src, **kwargs)
 
 
+async def _log_fail(chat_id: int, track: Track, reason: str):
+    try:
+        from html import escape
+
+        from services import logchat
+
+        await logchat.event(f"❌ Couldn't play <b>{escape(track.title)}</b> in {await logchat.where(chat_id)} — "
+                            f"<code>{escape(reason[:160])}</code>")
+    except Exception:
+        pass
+
+
 async def _start_stream(chat_id: int, track: Track, seek: int = 0, status: bool = True) -> bool:
+    started = time.monotonic()
+    ok = await _start_stream_inner(chat_id, track, seek, status)
+    if ok:
+        track.took = time.monotonic() - started
+    else:
+        asyncio.create_task(_log_fail(chat_id, track, last_error.get(chat_id) or "unknown"))
+    return ok
+
+
+async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status: bool = True) -> bool:
     async def _progress(pct, speed, eta):
         await _status(chat_id, f"dl:{pct}:{int(speed or 0)}:{int(eta or 0)}")
 
