@@ -51,6 +51,7 @@ async def leaveall_cmd(client, message):
     progress = await ui.reply(message, "🚪 Leaving chats…")
     active = set(queue_manager.active_chats())
     left = failed = 0
+    reasons: dict[str, int] = {}
     try:
         for helper in player.helpers():
             async for dialog in helper.client.get_dialogs():
@@ -62,12 +63,29 @@ async def leaveall_cmd(client, message):
                     player._joined.discard(chat.id)
                     player._assign.pop(chat.id, None)
                     left += 1
-                except Exception:
+                except Exception as e:
+                    wait = getattr(e, "value", None)
+                    if isinstance(wait, int) and 0 < wait < 60 and type(e).__name__ == "FloodWait":
+                        await asyncio.sleep(wait + 1)  # Telegram asked us to slow down: wait and retry once
+                        try:
+                            await helper.client.leave_chat(chat.id)
+                            player._joined.discard(chat.id)
+                            player._assign.pop(chat.id, None)
+                            left += 1
+                            continue
+                        except Exception as e2:
+                            e = e2
                     failed += 1
+                    why = f"#{helper.index} {type(e).__name__}"
+                    if "FROZEN" in str(e).upper():
+                        why = f"#{helper.index} frozen by Telegram"
+                    reasons[why] = reasons.get(why, 0) + 1
                 await asyncio.sleep(1.2)  # stay under flood limits
     except Exception:
         log.exception("leaveall")
     text = f"✅ Left {left} chats ({failed} failed)."
+    if reasons:
+        text += "\nWhy they failed: " + ", ".join(f"{esc(k)} ×{v}" for k, v in reasons.items())
     await (ui.edit(message.chat.id, progress, text) if progress else ui.reply(message, text))
 
 

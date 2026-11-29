@@ -154,12 +154,15 @@ async def own_cb(client, q):
             return await _answer(q, _prompt(q, "addhelper", bot=esc(config.BOT_NAME)))
         if act == "phone":
             return await _answer(q, _prompt(q, "helperphone"))
+        if act == "check":
+            await q.answer("Checking assistants…")
+            return await ui.edit_cb(q, await helpers.check_all(), [[kb.BACK_HELPERS]] if hasattr(kb, "BACK_HELPERS") else [[kb.BACK]])
         if act == "brand":
             await q.answer("Updating profiles… (can take a minute)")
             report = await helpers.brand_all(force=True)
             return await page("helpers", "\n".join(esc(r) for r in report) or "Nothing to update.")
-        if act == "rm" and arg.isdigit():
-            return await page("helpers", await helpers.remove(int(arg)))
+        if act in ("rm", "rmf") and arg.isdigit():
+            return await page("helpers", await helpers.remove(int(arg), force=act == "rmf"))
     elif area == "bk":
         if act == "now":
             await q.answer("Backing up…")

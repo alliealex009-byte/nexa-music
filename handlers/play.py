@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import time
 
 from pyrogram import Client, filters
 from pyrogram.types import Message
@@ -54,7 +55,7 @@ def _fail_text(ctx_or_lang, chat_id: int) -> str:
     from services.i18n import t
 
     reason = player.last_error.get(chat_id)
-    key = {"no_vc": "no_vc", "blocked": "yt_blocked", "js": "yt_js", "unavailable": "unavailable"}.get(reason, "play_failed")
+    key = {"no_vc": "no_vc", "blocked": "yt_blocked", "js": "yt_js", "unavailable": "unavailable", "frozen": "helper_frozen"}.get(reason, "play_failed")
     return t(lang, key)
 
 
@@ -279,10 +280,18 @@ async def do_play(client: Client, message: Message, ctx: Ctx, *, video=False, fo
 
 async def _play_body(client, message, ctx, progress, media, query, reply, *, video, force, mix):
     chat_id = message.chat.id
-    err = await asyncio.wait_for(player.ensure_assistant(chat_id), 30)
-    if err:
-        return await _edit_or_send(message, progress, f"❌ {esc(err)}")
+    t0 = time.monotonic()
+    joining = asyncio.ensure_future(asyncio.wait_for(player.ensure_assistant(chat_id), 30))  # while we search
+    try:
+        return await _play_search(client, message, ctx, progress, media, query, reply, joining, t0,
+                                  video=video, force=force, mix=mix)
+    finally:
+        if not joining.done():
+            joining.cancel()
 
+
+async def _play_search(client, message, ctx, progress, media, query, reply, joining, t0, *, video, force, mix):
+    chat_id = message.chat.id
     if media and not query:
         got = await _telegram_track(client, reply, video)
         if isinstance(got, str):
@@ -294,7 +303,12 @@ async def _play_body(client, message, ctx, progress, media, query, reply, *, vid
         tracks = await asyncio.wait_for(music_search.resolve_many(query, config.MAX_PLAYLIST_IMPORT),
                                         config.SEARCH_TIMEOUT)
     if not tracks:
+        joining.cancel()
         return await _edit_or_send(message, progress, ctx.t("not_found"))
+    t_search = time.monotonic() - t0
+    err = await joining
+    if err:
+        return await _edit_or_send(message, progress, f"❌ {esc(err)}")
 
     uid, name = _requester(message)
     if progress:
@@ -305,6 +319,8 @@ async def _play_body(client, message, ctx, progress, media, query, reply, *, vid
             enqueue_tracks(chat_id, tracks, uid, name, video=video, force=force), config.SEARCH_TIMEOUT * 2)
     finally:
         PROGRESS.pop(chat_id, None)
+    log.info("play timing in %s: search+join %.1fs, source+start %.1fs", chat_id, t_search,
+             time.monotonic() - t0 - t_search)
     await _finish(message, ctx, progress, status, pos, extra, tracks[0])
 
 
