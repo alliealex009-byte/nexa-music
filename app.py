@@ -96,7 +96,9 @@ async def main():
     _v = await _cred.get_kv("vplay_enabled")
     if _v is not None:
         config.ENABLE_VPLAY = _v == "1"
-    config.SAAVN_FIRST = await _cred.get_kv("saavn_first") == "1"
+    _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
+    if _sf is not None:
+        config.SAAVN_FIRST = _sf == "1"
     await ui.load_emojis()
 
     await bot.start()
