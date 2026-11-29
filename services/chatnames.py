@@ -12,9 +12,9 @@ def remember(chat_id: int, title: str | None):
 
 
 async def load():
-    from database.db import connect
-
     try:
+        from database import connect
+
         async with connect() as db:
             cur = await db.execute("SELECT chat_id, title FROM groups WHERE title != ''")
             for chat_id, title in await cur.fetchall():

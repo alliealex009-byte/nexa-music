@@ -98,7 +98,7 @@ def _download_work(url: str, video: bool, track: Track | None = None):
     def work(opts):
         os.makedirs(config.CACHE_DIR, exist_ok=True)
         o = {**opts, "format": _fmt(video), "noplaylist": True,
-             "outtmpl": os.path.join(config.CACHE_DIR, "%(id)s.%(ext)s"),
+             "outtmpl": os.path.join(config.CACHE_DIR, ("v_" if video else "a_") + "%(id)s.%(ext)s"),
              "match_filter": _filter(), "continuedl": True,
              "concurrent_fragment_downloads": 4, "http_chunk_size": 10485760}
         if hook:
@@ -159,15 +159,47 @@ async def _url_playable(url: str) -> bool:
 
 _direct_fails = 0
 
+# ---- media cache: a song already on disk is never downloaded again -------------------------------------
+_VID = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([\w-]{11})")
+_TEMP = (".part", ".ytdl", ".temp", ".tmp")
+in_use_fn = lambda: set()  # noqa: E731  (app.py points this at player.sources_in_use)
 
-async def _youtube_source(track: Track) -> str | None:
+
+def video_id(url: str) -> str | None:
+    m = _VID.search(url or "")
+    return m.group(1) if m else None
+
+
+def cached_path(url: str, video: bool) -> str | None:
+    """The finished file for this YouTube video if we already downloaded it (and refresh its 'last used' time)."""
+    vid = video_id(url)
+    if not vid or not os.path.isdir(config.CACHE_DIR):
+        return None
+    prefix = ("v_" if video else "a_") + vid + "."
+    try:
+        for entry in os.scandir(config.CACHE_DIR):
+            if entry.name.startswith(prefix) and not entry.name.endswith(_TEMP) and entry.is_file() \
+                    and entry.stat().st_size > 1024:
+                os.utime(entry.path)  # LRU: used now, evicted last
+                return entry.path
+    except OSError:
+        pass
+    return None
+
+
+async def _youtube_source(track: Track, retry: bool = False) -> str | None:
     global _direct_fails
     # stream URLs are locked to the IP that requested them, so with proxies in use the file is
     # downloaded through the proxy and played from disk. Without proxies, stream the URL directly.
-    use_proxy = config.YTDLP_USE_PROXY and bool(await proxy_manager.pick())
+    hit = cached_path(track.url, track.video)
+    if hit:
+        log.info("cache hit: %s (%.1f MB)", os.path.basename(hit), os.path.getsize(hit) / 1048576)
+        return hit
+    use_proxy = ytdlp_util.proxy_mode_active() and bool(await proxy_manager.pick())
     try:
         if use_proxy or track.video or _direct_fails >= 2:
             path, _ = await ytdlp_util.run(_download_work(track.url, track.video, track))
+            _after_download()
             return path if os.path.exists(path) else None
         url, _ = await ytdlp_util.run(_extract_work(track.url, False, track), use_proxy=False)
         if url and not await _url_playable(url):
@@ -175,11 +207,15 @@ async def _youtube_source(track: Track) -> str | None:
             _direct_fails += 1  # after 2 misses go straight to download (saves a wasted extraction)
             log.info("direct stream URL not playable; downloading %s", track.url)
             path, _ = await ytdlp_util.run(_download_work(track.url, False, track))
+            _after_download()
             return path if os.path.exists(path) else None
         _direct_fails = 0
         return url
     except Exception as e:
         track.error = classify(e)
+        if track.error == "blocked" and not use_proxy and not retry and await proxy_manager.pick():
+            ytdlp_util.enter_proxy_mode(str(e))  # direct IP blocked: download through a proxy instead
+            return await _youtube_source(track, retry=True)
         log.info("youtube source failed (%s): %s", track.error, str(e)[:160])
         if track.error in ("blocked", "js"):
             await _alert_blocked(track.error)
@@ -199,6 +235,31 @@ async def _saavn_fallback(track: Track) -> str | None:
     if found and found[0].stream_url:
         log.info("using JioSaavn fallback for %s", track.title)
         return found[0].stream_url
+    return None
+
+
+_saavn_misses = 0
+_saavn_off_until = 0.0
+
+
+async def _saavn_first(track: Track) -> str | None:
+    """Owner option: JioSaavn first (no YouTube bandwidth, no cookies). Pauses itself for 30 min after 5 misses in a row."""
+    global _saavn_misses, _saavn_off_until
+    if not config.SAAVN_FIRST or track.video or time.time() < _saavn_off_until:
+        return None
+    found = await saavn.search(_clean_title(track.title), 3)
+    for f in found:
+        if f.stream_url and (not track.duration or not f.duration or abs(f.duration - track.duration) <= 20):
+            _saavn_misses = 0
+            log.info("JioSaavn-first hit for %s", track.title)
+            return f.stream_url
+    _saavn_misses += 1
+    if _saavn_misses >= 5:
+        _saavn_misses = 0
+        _saavn_off_until = time.time() + 1800
+        if alert_hook:
+            await alert_hook("🎼 <b>JioSaavn-first paused for 30 min</b> — 5 searches in a row found nothing "
+                             "(JioSaavn may be limiting or down). Songs use YouTube meanwhile.")
     return None
 
 
@@ -242,6 +303,9 @@ async def get_source(track: Track) -> str | None:
         track.stream_url = real.stream_url
         return await get_source(track)
     track.error = ""
+    src = await _saavn_first(track)
+    if src:
+        return src
     src = await _youtube_source(track)
     if src:
         return src
@@ -251,31 +315,97 @@ async def get_source(track: Track) -> str | None:
     return src
 
 
+def _files(directory: str):
+    """(path, size, last_used) of finished cache files; cookie jars, partial downloads and subfolders are skipped."""
+    out = []
+    try:
+        for e in os.scandir(directory):
+            if not e.is_file() or e.name.startswith("ck_") or e.name.endswith(_TEMP):
+                continue
+            st = e.stat()
+            out.append((e.path, st.st_size, st.st_mtime))
+    except OSError:
+        pass
+    return out
+
+
+def cache_size() -> int:
+    return sum(sz for _, sz, _ in _files(config.CACHE_DIR))
+
+
 def purge_cache(max_age: int | None = None, keep: set[str] | None = None) -> int:
-    """Delete cached files older than max_age seconds (0 = everything). Returns count removed."""
+    """Delete cached files not used for max_age seconds (0 = everything). Returns count removed."""
     max_age = config.CACHE_MAX_AGE if max_age is None else max_age
-    removed = 0
-    if not os.path.isdir(config.CACHE_DIR):
-        return 0
-    now = time.time()
-    for name in os.listdir(config.CACHE_DIR):
-        path = os.path.join(config.CACHE_DIR, name)
+    removed, now = 0, time.time()
+    for path, _, used in _files(config.CACHE_DIR):
         if keep and path in keep:
             continue
-        try:
-            if os.path.isfile(path) and (max_age == 0 or now - os.path.getmtime(path) > max_age):
+        if max_age == 0 or now - used > max_age:
+            try:
                 os.remove(path)
                 removed += 1
+            except OSError:
+                pass
+    # Telegram uploads (not re-downloadable) live in a subfolder and only go after a day
+    tg = os.path.join(config.CACHE_DIR, "tg")
+    for path, _, used in _files(tg):
+        if (keep and path in keep) or now - used < 86400:
+            continue
+        try:
+            os.remove(path)
+            removed += 1
         except OSError:
             pass
     return removed
 
 
-async def purge_loop(in_use):
-    """Hourly cleanup; `in_use()` returns paths that are currently playing."""
-    while True:
-        await asyncio.sleep(3600)
+def enforce_limits(keep: set[str] | None = None) -> int:
+    """Keep the cache useful but bounded: drop stale files, then evict least-recently-used ones while the cache
+    is over CACHE_MAX_MB or the disk has less than CACHE_MIN_FREE_PCT free. Cheap: one directory scan."""
+    import shutil
+
+    removed = purge_cache(keep=keep)
+    files = sorted(_files(config.CACHE_DIR), key=lambda f: f[2])  # least recently used first
+    total = sum(sz for _, sz, _ in files)
+    cap = config.CACHE_MAX_MB * 1048576
+    protect = keep or set()
+    recent = time.time() - 300  # never touch what was just fetched
+    try:
+        usage = shutil.disk_usage(config.CACHE_DIR)
+        low_disk = usage.free * 100 / usage.total < config.CACHE_MIN_FREE_PCT
+    except OSError:
+        low_disk = False
+    for path, size, used in files:
+        if total <= cap and not low_disk:
+            break
+        if path in protect or used > recent:
+            continue
         try:
-            purge_cache(keep=in_use())
+            os.remove(path)
+            total -= size
+            removed += 1
+            if low_disk:
+                usage = shutil.disk_usage(config.CACHE_DIR)
+                low_disk = usage.free * 100 / usage.total < config.CACHE_MIN_FREE_PCT
+        except OSError:
+            pass
+    return removed
+
+
+def _after_download():
+    try:
+        asyncio.get_running_loop().create_task(asyncio.to_thread(enforce_limits, in_use_fn()))
+    except RuntimeError:
+        pass
+
+
+async def purge_loop(in_use):
+    """Every 10 minutes: age + size + free-disk limits (a directory scan in a thread, negligible CPU)."""
+    while True:
+        await asyncio.sleep(600)
+        try:
+            n = await asyncio.to_thread(enforce_limits, in_use())
+            if n:
+                log.info("cache maintenance: removed %s files, now %.0f MB", n, cache_size() / 1048576)
         except Exception:
-            log.exception("cache purge")
+            log.exception("cache maintenance")

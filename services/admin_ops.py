@@ -269,6 +269,8 @@ async def stats_text() -> str:
         "<b>🖥 System</b>",
         f"├ CPU: {info['cpu'] if info['cpu'] is not None else 'n/a'}%   RAM: {info['ram']}",
         f"├ Disk: {info['disk']}   Uptime: {info['uptime']}",
+        f"├ Media cache: {audio_provider.cache_size() / 1048576:.0f} MB in {len(audio_provider._files(config.CACHE_DIR))} files "
+        f"(limit {config.CACHE_MAX_MB} MB)",
         f"└ Python {info['python']} on {info['os']}",
     ])
 
@@ -291,12 +293,14 @@ async def av_text(client) -> str:
 
 
 async def clear_cache() -> str:
+    before = audio_provider.cache_size()
     removed = audio_provider.purge_cache(0, keep=player.sources_in_use())
+    freed = max(0, before - audio_provider.cache_size()) / 1048576
     player._joined.clear()
     groups_db.invalidate()
     for chat_id in list(vc_monitor._empty_ticks):
         vc_monitor.forget(chat_id)
-    return f"🧹 Cleared {removed} cached files and the assistant's join/settings caches."
+    return f"🧹 Cleared {removed} cached files ({freed:.0f} MB freed) and the assistant's join/settings caches."
 
 
 # ------------------------------------------------------------------ diagnostics

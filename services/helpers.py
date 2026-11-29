@@ -13,6 +13,7 @@ from pyrogram import Client
 from pytgcalls import PyTgCalls
 
 import config
+from services import alerts
 from database import credentials as cred
 from services import player, proxy_manager
 
@@ -297,14 +298,18 @@ async def watchdog(interval: int = 45):
                 await asyncio.wait_for(h.client.get_me(), 12)
                 if not h.healthy:
                     log.info("helper #%s is reachable again", h.index)
+                    alerts.fire(f"✅ <b>Assistant #{h.index}</b> is reachable again.", f"helper_ok{h.index}", 300)
                 h.healthy, h.fails = True, 0
                 continue
             except Exception as e:
                 h.fails += 1
+                h.last_error = type(e).__name__
                 log.warning("helper #%s health check failed (%s) x%s", h.index, type(e).__name__, h.fails)
             if h.fails >= 2:
                 if h.healthy:
                     h.healthy = False
+                    alerts.fire(f"⚠️ <b>Assistant #{h.index}</b> stopped answering ({getattr(h, 'last_error', 'no reply')}). "
+                                "Its chats moved to another assistant; reconnecting…", f"helper_bad{h.index}", 900)
                     for chat in [c for c, x in player._assign.items() if x is h]:
                         player._assign.pop(chat, None)  # next /play picks a healthy helper
                         player._joined.discard(chat)

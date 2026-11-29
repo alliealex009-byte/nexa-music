@@ -60,6 +60,14 @@ def next_youtube_slot(saved: list[str]) -> str:
 
 def mark_blocked(service: str):
     _cooldown[service] = time.time() + YT_COOLDOWN
+    try:
+        from services import alerts
+
+        alerts.fire(f"🍪 <b>{yt_label(service)} was blocked by YouTube</b> (sign-in / bot check).\n"
+                    f"It rests for {YT_COOLDOWN // 60} min and the next account is used. If every account keeps "
+                    "failing, re-export fresh cookies in the owner panel → 🍪 Cookies.", key=f"ckblock:{service}", every=3600)
+    except Exception:
+        pass
 
 
 def mark_ok(service: str):

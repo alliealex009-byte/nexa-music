@@ -101,3 +101,8 @@ def played_recently(chat_id: int) -> set[str]:
 
 def active_chats() -> list[int]:
     return list(_current)
+
+
+def count_by(chat_id: int, user_id: int) -> int:
+    """How many songs this member currently has waiting in the queue."""
+    return sum(1 for t in _queues[chat_id] if t.requested_by == user_id)

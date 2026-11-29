@@ -1,6 +1,9 @@
 """Search and link resolution: YouTube Data API -> yt-dlp search -> JioSaavn."""
 import asyncio
 import re
+import time
+from collections import OrderedDict
+from dataclasses import replace
 
 import yt_dlp
 
@@ -36,8 +39,26 @@ def _ytsearch_work(query: str, limit: int):
     return work
 
 
+_cache: "OrderedDict[tuple, tuple[float, list[Track]]]" = OrderedDict()
+CACHE_TTL, CACHE_MAX = 600, 300
+
+
 async def search(query: str, limit: int = 5) -> list[Track]:
-    """Best-effort search; never raises."""
+    """Best-effort search; never raises. Results are remembered for 10 minutes (the same song asked again is free)."""
+    key = (" ".join(sorted(re.findall(r"\w+", query.lower()))), limit)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        _cache.move_to_end(key)
+        return [replace(t) for t in hit[1]]
+    found = await _search_uncached(query, limit)
+    if found:
+        _cache[key] = (time.time(), [replace(t) for t in found])
+        while len(_cache) > CACHE_MAX:
+            _cache.popitem(last=False)
+    return found
+
+
+async def _search_uncached(query: str, limit: int = 5) -> list[Track]:
     try:
         api = await asyncio.wait_for(youtube_api.search(query, limit), 8)
     except Exception:

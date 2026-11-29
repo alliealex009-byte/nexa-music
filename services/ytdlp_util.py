@@ -1,9 +1,10 @@
 """Shared yt-dlp plumbing: cookies jar, SOCKS5 proxies (then direct), thread offloading."""
 import asyncio
-
-import config
 import logging
 import shutil
+import time
+
+import config
 
 import yt_dlp
 
@@ -33,19 +34,54 @@ def base_opts(proxy: str | None = None, jar: str | None = None) -> dict:
     return opts
 
 
+PROXY_FALLBACK_SECONDS = 1800
+_proxy_until = 0.0  # while in the future, YouTube is blocking our own IP: go through the proxies
+
+
+def proxy_mode_active() -> bool:
+    """True when yt-dlp should use proxies first (always with YTDLP_USE_PROXY, or for 30 min after a block)."""
+    return config.YTDLP_USE_PROXY or time.time() < _proxy_until
+
+
+def enter_proxy_mode(reason: str = ""):
+    global _proxy_until
+    if time.time() >= _proxy_until:
+        log.warning("YouTube blocked this server's own IP (%s): using proxies for %s min", reason[:60],
+                    PROXY_FALLBACK_SECONDS // 60)
+        from services import alerts
+
+        alerts.fire("🧦 <b>YouTube blocked the server's own IP.</b>\nSwitched to your proxies for "
+                    f"{PROXY_FALLBACK_SECONDS // 60} min (direct is retried afterwards).", key="proxy_mode", every=3600)
+    _proxy_until = time.time() + PROXY_FALLBACK_SECONDS
+
+
+async def _proxies(count: int = 2):
+    out, tried = [], set()
+    for _ in range(count):
+        picked = await proxy_manager.pick(exclude=tried)
+        if not picked:
+            break
+        tried.add(picked[0])
+        out.append(picked)
+    return out
+
+
 async def _attempt(work, jar, use_proxy):
+    """Direct first (free). If YouTube answers 'sign in / too many requests', retry through up to 2 proxies and
+    keep using proxies for a while. With YTDLP_USE_PROXY the proxies always go first."""
+    from services import audio_provider
+
     last: Exception | None = None
-    tried: set[int] = set()
-    attempts: list[tuple[int | None, str | None]] = []
-    if use_proxy and config.YTDLP_USE_PROXY:
-        for _ in range(2):
-            picked = await proxy_manager.pick(exclude=tried)
-            if not picked:
-                break
-            tried.add(picked[0])
-            attempts.append(picked)
-    attempts.append((None, None))
-    for pid, url in attempts:
+    proxies_first = use_proxy and proxy_mode_active()
+    plan: list[tuple[int | None, str | None]] = []
+    if proxies_first:
+        plan += await _proxies()
+    plan.append((None, None))
+    tried_proxies = bool(proxies_first)
+    i = 0
+    while i < len(plan):
+        pid, url = plan[i]
+        i += 1
         try:
             return await asyncio.to_thread(work, base_opts(url, jar)), pid
         except Exception as e:
@@ -53,6 +89,12 @@ async def _attempt(work, jar, use_proxy):
             if pid is not None:
                 log.info("yt-dlp via proxy #%s failed: %s", pid, str(e)[:120])
                 asyncio.create_task(proxy_manager.report_failure(pid))
+            elif use_proxy and not tried_proxies and audio_provider.classify(e) == "blocked":
+                extra = await _proxies()
+                if extra:  # our own IP is blocked: remember it and retry through the proxies
+                    enter_proxy_mode(str(e))
+                    tried_proxies = True
+                    plan += extra
     raise last  # type: ignore[misc]
 
 

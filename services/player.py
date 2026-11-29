@@ -34,6 +34,7 @@ class Helper:
     proxy: str | None = None  # the Telegram proxy this account always connects through
     healthy: bool = True  # False while its Telegram connection is dead (watchdog)
     fails: int = 0
+    last_error: str = ""
 
 
 _helpers: list[Helper] = []
@@ -401,8 +402,10 @@ async def _start_stream(chat_id: int, track: Track, seek: int = 0, status: bool 
     if not src:
         last_error[chat_id] = track.error or "source"
         return False
+    if track.thumbnail:  # warm the card picture while the voice chat connects
+        asyncio.create_task(_warm_cover(track.thumbnail))
     if status:
-        await _status(chat_id, "starting")
+        await _status(chat_id, "starting")  # awaited on purpose: a late edit would overwrite the live card
     _switching.add(chat_id)
     try:
         try:
@@ -466,6 +469,15 @@ async def play_next(chat_id: int, skipped: bool = False, announce: bool = True) 
         return await _play_next(chat_id, skipped, announce)
 
 
+async def _warm_cover(url: str):
+    try:
+        from services import cardimg
+
+        await cardimg.fetch(url)
+    except Exception:
+        pass
+
+
 async def _status(chat_id: int, key: str):
     fn = hooks.get("status")
     if fn:
@@ -483,7 +495,7 @@ async def _play_next(chat_id: int, skipped: bool, announce: bool) -> Track | Non
         nxt = queue_manager.next_track(chat_id)
         if nxt is None:
             settings = await groups_db.get_settings(chat_id)
-            if settings["autoplay"] and last and not tried_autoplay:
+            if settings["autoplay"] and last and not last.video and not tried_autoplay:  # autoplay is audio-only
                 tried_autoplay = True
                 from services import autoplay
 
