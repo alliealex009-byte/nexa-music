@@ -6,7 +6,7 @@ from pytgcalls import PyTgCalls
 
 import config
 from database import init_db
-from services import audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, ui, vc_monitor
+from services import alerts, audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, ui, vc_monitor
 from services.recovery import start_watchdog
 from utils.logging_config import setup_logging
 
@@ -48,8 +48,14 @@ if config.SESSION_STRING:
 
 
 async def notify_owner(text: str, rows=None):
+    """Owner DM (the startup message etc.)."""
     if config.OWNER_ID:
         return await ui.send(config.OWNER_ID, text, rows, sticky=True)
+
+
+async def notify_problem(text: str, rows=None):
+    """Something is wrong: owner DM and the log channel."""
+    return await alerts.alert(text, rows=rows)
 
 
 async def announce_start(username: str, problems: list[str] | None = None):
@@ -71,17 +77,26 @@ async def announce_start(username: str, problems: list[str] | None = None):
 
 
 async def main():
+    from services import health
+
+    swapped = health.apply_pending_restore()
+    if swapped:
+        log.warning(swapped)
     restored = await mongo_backup.restore_if_missing()  # new server / wiped data folder: bring the data back first
     if restored:
         log.info(restored)
     await init_db()
     await logchat.load()
     await logchat.load_target()
+    from services import chatnames
+
+    await chatnames.load()
     from database import credentials as _cred
 
     _v = await _cred.get_kv("vplay_enabled")
     if _v is not None:
         config.ENABLE_VPLAY = _v == "1"
+    config.SAAVN_FIRST = await _cred.get_kv("saavn_first") == "1"
     await ui.load_emojis()
 
     await bot.start()
@@ -101,13 +116,19 @@ async def main():
         log.info("helper branding: %s", line)
 
     await commands_menu.register()
-    audio_provider.alert_hook = notify_owner
-    proxy_manager.start(notify=notify_owner)
+    audio_provider.alert_hook = notify_problem
+    proxy_manager.start(notify=notify_problem)
     vc_monitor.start()
     mongo_backup.start()
     start_watchdog(bot)
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
+    loop = asyncio.get_event_loop()
+    loop.create_task(health.heartbeat_loop())
+    loop.create_task(health.cookie_loop())
+    loop.create_task(health.backup_loop())
+    health.start_hang_guard()
+    audio_provider.in_use_fn = player.sources_in_use
     audio_provider.purge_cache()
 
     log.info("Bot started as @%s", me.username)

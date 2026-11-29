@@ -49,7 +49,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.3"
+VERSION = "6.6"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -67,6 +67,7 @@ BOT_API_BASE = os.getenv("BOT_API_BASE", "https://api.telegram.org").rstrip("/")
 SAAVN_API_BASES = [b.strip().rstrip("/") for b in os.getenv("SAAVN_API_BASE", "https://saavn.sumit.co/api,https://saavn.dev/api").split(",") if b.strip()]
 SAAVN_API_BASE = SAAVN_API_BASES[0] if SAAVN_API_BASES else ""
 SAAVN_API_STYLE = os.getenv("SAAVN_API_STYLE", "dev").lower()  # dev | legacy
+SAAVN_FIRST = False  # owner toggle in the panel (stored in the database): try JioSaavn before YouTube
 SAAVN_FALLBACK = _bool("SAAVN_FALLBACK", True)  # try JioSaavn when YouTube fails
 
 # --- Lyrics (community database, no key needed)
@@ -89,13 +90,18 @@ VC_IDLE_STOP_SECONDS = _int("VC_IDLE_STOP_SECONDS", 300)  # empty this long -> s
 
 # --- Audio cache and limits
 MAX_DOWNLOAD_SECONDS = _int("MAX_DOWNLOAD_SECONDS", 3 * 3600)
-CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 6 * 3600)
+CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 7 * 86400)  # a song not played for this long leaves the cache
+CACHE_MAX_MB = _int("CACHE_MAX_MB", 10240)  # total cache size cap; the least recently used songs go first
+CACHE_MIN_FREE_PCT = _int("CACHE_MIN_FREE_PCT", 10)  # also evict when the disk has less than this % free
 MAX_TG_FILE_MB = _int("MAX_TG_FILE_MB", 200)
 ENABLE_VPLAY = _bool("ENABLE_VPLAY", True)
 VIDEO_MAX_HEIGHT = _int("VIDEO_MAX_HEIGHT", 480)  # keep video light on the VPS
 
 AUDIO_QUALITY = _str("AUDIO_QUALITY") or "HIGH"  # STUDIO | HIGH | MEDIUM | LOW (lower = less CPU/bandwidth)
 MAX_QUEUE = _int("MAX_QUEUE", 50)
+MAX_PER_USER_QUEUE = _int("MAX_PER_USER_QUEUE", 15)  # songs one member may have waiting (admins/owner exempt)
+PLAY_LIMIT = _int("PLAY_LIMIT", 6)  # /play-style commands per member ...
+PLAY_WINDOW = _int("PLAY_WINDOW", 30)  # ... per this many seconds (admins/owner exempt)
 MAX_PLAYLIST_IMPORT = _int("MAX_PLAYLIST_IMPORT", 25)  # songs taken from a playlist/album link
 MIX_SIZE = _int("MIX_SIZE", 10)
 AUTO_JOIN_ASSISTANT = _bool("AUTO_JOIN_ASSISTANT", True)
