@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS auth_users (
     user_id INTEGER NOT NULL,
     PRIMARY KEY (chat_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS lyrics_cache (
+    key TEXT PRIMARY KEY,
+    kind TEXT,
+    payload TEXT,
+    updated INTEGER
+);
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
