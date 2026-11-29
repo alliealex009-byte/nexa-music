@@ -5,7 +5,7 @@ from services.ui import b
 BACK = b("⬅️ Back", "own:home", emoji="back")
 
 
-def home(logger_on: bool, vplay_on: bool = True):
+def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
     return [
         [b("📊 Stats", "own:stats", style="primary"), b("🎧 Active VCs", "own:av", style="primary")],
         [b("🔑 API Keys", "own:keys", style="success"), b("🧦 Proxies", "own:proxies", style="success")],
@@ -16,6 +16,8 @@ def home(logger_on: bool, vplay_on: bool = True):
         [b("🤖 Helpers", "own:helpers", style="success"), b("💾 Backup", "own:backup", style="success")],
         [b(f"🎬 Video play (/vplay): {'ON' if vplay_on else 'OFF'}", "own:vplay",
            style="success" if vplay_on else "danger")],
+        [b(f"🎼 JioSaavn first: {'ON' if saavn_first else 'OFF'}", "own:saavn",
+           style="success" if saavn_first else "danger")],
         [b("🔎 Run diagnostics", "own:diag", style="primary")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
