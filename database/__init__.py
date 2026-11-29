@@ -65,6 +65,18 @@ CREATE TABLE IF NOT EXISTS auth_users (
     user_id INTEGER NOT NULL,
     PRIMARY KEY (chat_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER,
+    user_name TEXT,
+    title TEXT,
+    url TEXT,
+    duration INTEGER,
+    ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS plays_chat ON plays(chat_id, ts);
+CREATE INDEX IF NOT EXISTS plays_user ON plays(user_id, ts);
 CREATE TABLE IF NOT EXISTS lyrics_cache (
     key TEXT PRIMARY KEY,
     kind TEXT,
