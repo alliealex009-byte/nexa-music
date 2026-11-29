@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import random
+import time
 from urllib.parse import unquote, urlsplit
 
 from pyrogram import Client
@@ -165,14 +166,20 @@ async def add_from_owner(session: str) -> str:
     return f"✅ Helper #{helper.index} ready: <code>{who}</code> · {via}\n" + "\n".join(report)
 
 
-async def remove(index: int) -> str:
+async def remove(index: int, force: bool = False) -> str:
     target = next((h for h in player.helpers() if h.index == index), None)
     if not target:
         return "❌ No such helper."
     if target.source != "db":
         return "ℹ️ This helper comes from .env (SESSION_STRING / SESSION_STRINGS). Remove it there and restart."
-    if player._load(target):
-        return f"❌ Helper #{index} is serving {player._load(target)} group(s). /stop their music or wait, then try again."
+    broken = force or not player.usable(target)  # frozen by Telegram or disconnected: nothing useful to protect
+    if player._load(target) and not broken:
+        return f"❌ Helper #{index} is serving {player._load(target)} group(s). /stop their music or wait, then try again, or use Force remove."
+    for chat in [c for c, h in player._assign.items() if h is target]:
+        try:
+            await asyncio.wait_for(player.leave(chat), 10)  # end the dead session; the next /play picks another helper
+        except Exception:
+            pass
     if target.db_id:
         await cred.remove_helper_session(target.db_id)
     try:
@@ -183,13 +190,51 @@ async def remove(index: int) -> str:
     return f"🗑 Helper #{index} removed."
 
 
+async def check_all() -> str:
+    """Live check of every assistant: reachable? how fast? frozen by Telegram? which groups does it serve?"""
+    import time
+
+    hs = player.helpers()
+    if not hs:
+        return "🤖 No helper accounts set up."
+
+    async def one(h):
+        t0 = time.monotonic()
+        try:
+            me = await asyncio.wait_for(h.client.get_me(), 12)
+        except Exception as e:
+            return f"❌ <b>#{h.index}</b> not reachable ({type(e).__name__})"
+        ms = int((time.monotonic() - t0) * 1000)
+        notes = []
+        if getattr(me, "is_restricted", False) or getattr(me, "is_scam", False) or getattr(me, "is_fake", False):
+            notes.append("⚠️ Telegram flagged this account (restricted/scam/fake)")
+        try:
+            from pyrogram import raw
+
+            cfg = await asyncio.wait_for(h.client.invoke(raw.functions.help.GetConfig()), 12)
+            if getattr(cfg, "freeze_since_date", None):
+                notes.append("🧊 FROZEN by Telegram (can't join voice chats)")
+                player.mark_frozen(h)
+        except Exception:
+            pass
+        if time.time() < h.frozen_until:
+            notes.append("🧊 treated as frozen (a voice-chat join was refused)")
+        icon = "✅" if not notes else "⚠️"
+        who = f"@{me.username}" if me.username else str(me.id)
+        extra = "".join(f"\n   {n}" for n in notes)
+        return f"{icon} <b>#{h.index}</b> <code>{who}</code> · {ms} ms · {player._load(h)} group(s){extra}"
+
+    lines = await asyncio.gather(*[one(h) for h in hs])
+    return "🔎 <b>Helper check</b>\n" + "\n".join(lines)
+
+
 def overview() -> str:
     hs = player.helpers()
     lines = [f"🤖 <b>Helper accounts</b> ({len(hs)}/{config.MAX_HELPERS})"]
     for h in hs:
         who = f"@{h.username}" if h.username else (str(h.id) if h.id else "?")
         busy = player._load(h)
-        via = "🧦 proxy" if h.proxy else "⚠️ no proxy"
+        via = "🧊 FROZEN" if time.time() < h.frozen_until else "🧦 proxy" if h.proxy else "⚠️ no proxy"
         lines.append(f"{h.index}. <b>{h.name or expected_name(h.index)}</b> · <code>{who}</code> · {busy} group(s) · {via}"
                      f"{'' if h.source == 'env' else ' · panel'}")
     lines.append("\nOne helper can play in many groups at once; more helpers spread the load and avoid flood limits. "

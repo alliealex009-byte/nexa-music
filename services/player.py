@@ -35,6 +35,7 @@ class Helper:
     healthy: bool = True  # False while its Telegram connection is dead (watchdog)
     fails: int = 0
     last_error: str = ""
+    frozen_until: float = 0.0  # Telegram froze/restricted this account: don't use it until then
 
 
 _helpers: list[Helper] = []
@@ -86,12 +87,41 @@ NO_HELPER_TEXT = ("No assistant account is set up yet. The bot owner can add one
                   "/owner → 🤖 Helpers → 📱 Add by phone number.")
 
 
+def usable(h: Helper) -> bool:
+    return h.healthy and time.time() >= h.frozen_until
+
+
 def helper_for(chat_id: int) -> Helper:
     h = _assign.get(chat_id)
-    if h is not None and h.healthy:
+    if h is not None and usable(h):
         return h
-    alive = [x for x in _helpers if x.healthy]
-    return h or (alive or _helpers)[0]
+    alive = [x for x in _helpers if usable(x)]
+    return (alive or [h] if h else alive or _helpers)[0]
+
+
+FREEZE_HOURS = 6
+
+
+def is_frozen_error(e: Exception) -> bool:
+    text = f"{type(e).__name__} {e}".upper()
+    return "FROZEN_METHOD_INVALID" in text or "FROZEN_PARTICIPANT_MISSING" in text or "FROZEN_ACCOUNT" in text
+
+
+def mark_frozen(h: Helper):
+    """Telegram restricts some accounts (FROZEN_METHOD_INVALID): they can't join voice chats. Stop using it for a while."""
+    first = time.time() >= h.frozen_until
+    h.frozen_until = time.time() + FREEZE_HOURS * 3600
+    h.last_error = "frozen by Telegram"
+    for chat in [c for c, x in _assign.items() if x is h]:
+        _assign.pop(chat, None)
+        _joined.discard(chat)
+    if first:
+        from services import alerts
+
+        alerts.fire(f"🧊 <b>Assistant #{h.index}</b> (<code>{h.username or h.id}</code>) is <b>frozen/restricted by Telegram</b> "
+                    "(FROZEN_METHOD_INVALID) — it can't join voice chats. Its groups were moved to another assistant. "
+                    "Open that account in the Telegram app and check for a notice (appeal at telegram.org/support or "
+                    "@SpamBot), or replace it with a new helper.", f"frozen{h.index}", 6 * 3600)
 
 
 def _load(helper: Helper) -> int:
@@ -262,7 +292,7 @@ async def _member_state(chat_id: int, helper: Helper) -> str:
 
 async def _choose_helper(chat_id: int) -> Helper:
     """A helper already in the group, else the least busy one that isn't banned there."""
-    ordered = sorted(_helpers, key=lambda h: (not h.healthy, _load(h), h.index))
+    ordered = sorted(_helpers, key=lambda h: (not usable(h), _load(h), h.index))
     if len(ordered) == 1:
         return ordered[0]
     states = {h: await _member_state(chat_id, h) for h in ordered}
@@ -409,10 +439,22 @@ async def _start_stream(chat_id: int, track: Track, seek: int = 0, status: bool 
     _switching.add(chat_id)
     try:
         try:
-            await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))
+            try:
+                await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))
+            except Exception as first:
+                if not is_frozen_error(first):
+                    raise
+                bad = helper_for(chat_id)
+                mark_frozen(bad)
+                _assign.pop(chat_id, None)
+                _joined.discard(chat_id)
+                if not any(usable(x) for x in _helpers):
+                    last_error[chat_id] = "frozen"
+                    raise
+                await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))  # another assistant
         except Exception as e:
             name = type(e).__name__
-            last_error[chat_id] = "no_vc" if "NoActiveGroupCall" in name else "play"
+            last_error[chat_id] = "frozen" if is_frozen_error(e) else "no_vc" if "NoActiveGroupCall" in name else "play"
             log.warning("play failed in %s: %s: %s", chat_id, name, e)
             errors.append((time.time(), chat_id, "play", repr(e)))
             del errors[:-30]

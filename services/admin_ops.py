@@ -320,6 +320,8 @@ async def _diag_helper(helper) -> list[str]:
     try:
         me = await asyncio.wait_for(player.assistant_info(helper), 8)
         flag = "" if getattr(helper, "healthy", True) else " (reconnecting…)"
+        if time.time() < getattr(helper, "frozen_until", 0):
+            flag += " 🧊 FROZEN by Telegram"
         return [f"✅ Helper #{helper.index}: @{esc(me.username or str(me.id))}{flag}"]
     except Exception as e:
         return [f"❌ Helper #{helper.index} not reachable ({esc(type(e).__name__)}) — its connection is down; "

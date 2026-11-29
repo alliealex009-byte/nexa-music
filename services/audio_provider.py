@@ -306,13 +306,33 @@ async def get_source(track: Track) -> str | None:
     src = await _saavn_first(track)
     if src:
         return src
-    src = await _youtube_source(track)
+    # one resolution per video at a time: a prefetch and a real play of the same song share the download
+    key = (track.url, bool(track.video))
+    task = _inflight.get(key)
+    if task is None:
+        task = asyncio.ensure_future(_resolve_youtube(track))
+        _inflight[key] = task
+        task.add_done_callback(lambda _t, k=key: _inflight.pop(k, None))
+    src, err = await asyncio.shield(task)
+    track.error = err
     if src:
+        track.error = ""
         return src
-    err = track.error
     src = await _saavn_fallback(track)
     track.error = "" if src else (err or "failed")
     return src
+
+
+_inflight: dict = {}
+
+
+async def _resolve_youtube(track: Track) -> tuple[str | None, str]:
+    t0 = time.monotonic()
+    track.error = ""
+    src = await _youtube_source(track)
+    log.info("source ready in %.1fs (%s)", time.monotonic() - t0, "file" if src and not src.startswith("http") else
+             "stream url" if src else "failed")
+    return src, ("" if src else track.error)
 
 
 def _files(directory: str):

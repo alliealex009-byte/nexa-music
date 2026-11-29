@@ -26,6 +26,8 @@ STRINGS = {
         "idle_stopped": "👋 The voice chat has been empty for a while, so I stopped and left to save resources.",
         "no_vc": "❌ No active voice chat. Start one in this group and try again.",
         "play_failed": "❌ Couldn't play that track. Try another source or search term.",
+        "helper_frozen": "⚠️ The assistant account is restricted by Telegram right now, so it can't join voice chats. "
+                         "The owner has been told; try again in a minute.",
         "yt_js": "⚠️ YouTube playback is not set up correctly on my server (JS runtime missing). The owner can check /diag.",
         "yt_blocked": "⚠️ YouTube is blocking my server right now, so I couldn't fetch that song. The owner has been "
                       "told. Try a JioSaavn link or another song in the meantime.",
