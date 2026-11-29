@@ -27,6 +27,14 @@ async def skip_cmd(client, message, ctx):
     if not await _allowed(client, message, ctx) or not await _playing(message, ctx):
         return
     await player.skip(message.chat.id)
+    await _log_action("⏭ Skipped", message)
+
+
+async def _log_action(what: str, message):
+    from services import logchat
+
+    who = message.from_user.first_name if message.from_user else "someone"
+    await logchat.event(f"{what} by {who} in {await logchat.where(message.chat.id)}")
 
 
 @Client.on_message(filters.command(with_silent(guards.PAUSE)) & filters.group)
@@ -56,6 +64,7 @@ async def stop_cmd(client, message, ctx):
         return
     await player.stop(message.chat.id)
     await respond(message, ctx, ctx.t("stopped"), success=True)
+    await _log_action("⏹ Stopped", message)
 
 
 @Client.on_message(filters.command(with_silent(guards.MUTE)) & filters.group)

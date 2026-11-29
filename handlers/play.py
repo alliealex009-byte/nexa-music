@@ -66,8 +66,23 @@ async def _on_now_playing(chat_id: int, track: Track):
     if track.queued_mid:  # the "queued #02" card is obsolete once the song plays
         mid, track.queued_mid = track.queued_mid, 0
         await ui.delete(chat_id, mid)
-    via = f" · via <b>{esc(track.via)}</b>" if track.via else ""
-    await logchat.event(f"▶️ <b>{esc(track.title)}</b>{via} in {await logchat.where(chat_id)}")
+    try:
+        from database import history
+
+        await history.record(chat_id, track.requested_by, track.requested_name, track.title, track.url, track.duration)
+    except Exception:
+        log.debug("history write failed", exc_info=True)
+    bits = []
+    if track.via:
+        bits.append(f"via <b>{esc(track.via)}</b>")
+    if track.duration:
+        bits.append(fmt_duration(track.duration))
+    if track.took:
+        bits.append(f"started in {track.took:.1f}s")
+    if track.requested_name:
+        bits.append(f"by {esc(track.requested_name)}")
+    extra = (" · " + " · ".join(bits)) if bits else ""
+    await logchat.event(f"▶️ <b>{esc(track.title)}</b>{extra}\n📍 {await logchat.where(chat_id)}")
 
 
 async def _on_notice(chat_id: int, key: str):

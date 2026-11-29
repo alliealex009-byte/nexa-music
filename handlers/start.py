@@ -110,11 +110,25 @@ async def help_cmd(client: Client, message: Message):
     await ui.send_rich(message.chat.id, helptext.rich_hub(bool(message.from_user and message.from_user.id == config.OWNER_ID)), help_hub(bool(message.from_user and message.from_user.id == config.OWNER_ID)), helptext.hub_text(), reply_to=message.id)
 
 
+@Client.on_message(filters.left_chat_member)
+async def removed(client: Client, message: Message):
+    me = await client.get_me()
+    if message.left_chat_member and message.left_chat_member.id == me.id:
+        from services import logchat
+
+        by = message.from_user.first_name if message.from_user else "someone"
+        await logchat.event(f"➖ <b>Removed from a chat</b> by {by}: {await logchat.where(message.chat.id)}")
+
+
 @Client.on_message(filters.new_chat_members)
 async def joined(client: Client, message: Message):
     me = await client.get_me()
     if any(u.id == me.id for u in message.new_chat_members):
         await groups_db.add_group(message.chat.id, message.chat.title or "", groups_db.kind_of(message.chat))
+        from services import logchat
+
+        by = message.from_user.first_name if message.from_user else "someone"
+        await logchat.event(f"➕ <b>Added to a chat</b> by {by}: {await logchat.where(message.chat.id)}")
         await ui.send(
             message.chat.id,
             "🎵 <b>Thanks for adding me!</b>\nMake me an admin (delete messages + invite users), start a "
