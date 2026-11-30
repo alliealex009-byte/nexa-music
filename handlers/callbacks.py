@@ -120,6 +120,14 @@ async def control_cb(client: Client, q: CallbackQuery):
                                   show_alert=True)
         await _safe_answer(q, "Fetching lyrics…")
         return await send_lyrics(chat_id, cur.title)
+    if action == "fav":  # anyone can save the song to their own favourites
+        from handlers.social import save_favorite
+
+        cur = queue_manager.current(chat_id)
+        res = await save_favorite(q.from_user.id, cur) if cur else "none"
+        return await _safe_answer(q, {"saved": f"❤️ Saved to your favorites: {cur.title[:60] if cur else ''}",
+                                      "exists": "❤️ Already in your favorites.",
+                                      "none": "Nothing is playing."}[res], show_alert=res != "saved")
     if action in ("more", "back"):
         await _rerender(q, settings, more=action == "more")
         return await _safe_answer(q, )

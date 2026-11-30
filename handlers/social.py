@@ -88,22 +88,33 @@ async def invite_cmd(client, message):
 FAV = "❤️ Favorites"
 
 
+async def save_favorite(user_id: int, track) -> str:
+    """Put a song into this person's "❤️ Favorites" playlist. Returns "saved", "exists" or "none"."""
+    from database import playlists as pl_db
+
+    if track is None or not track.url:
+        return "none"
+    found = await pl_db.find(user_id, FAV)
+    if not found:
+        await pl_db.create(user_id, FAV)
+        found = await pl_db.find(user_id, FAV)
+    if any(u == track.url for _, u, _ in await pl_db.tracks(found[0])):
+        return "exists"
+    await pl_db.add_track(found[0], track.title, track.url, track.duration)
+    return "saved"
+
+
 @Client.on_message(filters.command(["like", "fav"]) & filters.group)
 @group_cmd
 async def like_cmd(client, message, ctx):
-    from database import playlists as pl_db
-
     cur = queue_manager.current(message.chat.id)
-    if cur is None or not cur.url or not message.from_user:
+    if cur is None or not message.from_user:
         return await ui.reply(message, "Nothing playing right now to save.")
-    uid = message.from_user.id
-    found = await pl_db.find(uid, FAV)
-    if not found:
-        await pl_db.create(uid, FAV)
-        found = await pl_db.find(uid, FAV)
-    if any(u == cur.url for _, u, _ in await pl_db.tracks(found[0])):
+    res = await save_favorite(message.from_user.id, cur)
+    if res == "exists":
         return await ui.reply(message, f"❤️ <b>{esc(cur.title)}</b> is already in your favourites.")
-    await pl_db.add_track(found[0], cur.title, cur.url, cur.duration)
+    if res == "none":
+        return await ui.reply(message, "Nothing playing right now to save.")
     await ui.reply(message, f"❤️ Saved <b>{esc(cur.title)}</b> to your favourites.\n"
                             "Play them any time with /playfav · see them with /favorites")
 
