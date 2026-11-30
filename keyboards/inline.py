@@ -90,6 +90,7 @@ def player_controls(more: bool = False, loop: str = "off", muted: bool = False, 
          b(loop_label, "ctl:loop", emoji="loop")],
         [b("🔀 Shuffle", "ctl:shuffle", emoji="shuffle"),
          b("♾ Autoplay: " + ("on" if autoplay else "off"), "ctl:autoplay", emoji="autoplay")],
+        [b("❤️ Add to my favorites", "ctl:fav", style="success")],
         [b("⬅️ Back", "ctl:back", emoji="back"), b("❌ Close", "close", style="danger", emoji="close")],
     ]
 
