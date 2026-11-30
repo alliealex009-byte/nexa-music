@@ -49,7 +49,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.21"
+VERSION = "6.24"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -71,7 +71,7 @@ SAAVN_FIRST = _bool("SAAVN_FIRST", False)  # default for "JioSaavn first"; the o
 SAAVN_FALLBACK = _bool("SAAVN_FALLBACK", True)  # try JioSaavn when YouTube fails
 
 # --- Lyrics (community database, no key needed)
-IMAGE_UPDATE_SECONDS = float(os.getenv("IMAGE_UPDATE_SECONDS", "10"))  # re-render the timer in the card image (0 = off)
+IMAGE_UPDATE_SECONDS = float(os.getenv("IMAGE_UPDATE_SECONDS", "10"))  # re-render the timer in the card image (default 0 = off)
 LIVE_UPDATE_SECONDS = float(os.getenv("LIVE_UPDATE_SECONDS", "7"))  # now-playing progress refresh
 KARAOKE_UPDATE_SECONDS = float(os.getenv("KARAOKE_UPDATE_SECONDS", "4"))
 SEARCH_TIMEOUT = int(os.getenv("SEARCH_TIMEOUT", "45"))  # seconds before a stuck search gives up
@@ -101,6 +101,7 @@ AUDIO_QUALITY = _str("AUDIO_QUALITY") or "HIGH"  # STUDIO | HIGH | MEDIUM | LOW 
 MAX_QUEUE = _int("MAX_QUEUE", 50)
 VC_MUTE_PAUSE = _bool("VC_MUTE_PAUSE", False)  # pause when an admin mutes the assistant (off: it misfired)
 MAX_TRACK_MINUTES = _int("MAX_TRACK_MINUTES", 72)  # longest song/video anyone but the owner can play (1.2 h)
+START_SKIP_MS = _int("START_SKIP_MS", 0)  # trim this much from the start of every track (default 0 = off)
 MAX_PER_USER_QUEUE = _int("MAX_PER_USER_QUEUE", 15)  # songs one member may have waiting (admins/owner exempt)
 PLAY_LIMIT = _int("PLAY_LIMIT", 6)  # /play-style commands per member ...
 PLAY_WINDOW = _int("PLAY_WINDOW", 30)  # ... per this many seconds (admins/owner exempt)
