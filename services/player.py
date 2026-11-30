@@ -435,6 +435,9 @@ def _ffmpeg_input_args(src: str, seek: int) -> str:
         parts.append("-user_agent Mozilla/5.0")
     if seek:
         parts.append(f"-ss {int(seek)}")
+    elif config.START_SKIP_MS > 0:
+        # skip the first few milliseconds: some files start with a decoder warm-up click/distortion
+        parts.append(f"-ss {config.START_SKIP_MS / 1000:.3f}")
     return " ".join(parts)
 
 
@@ -621,6 +624,10 @@ async def _play_next(chat_id: int, skipped: bool, announce: bool) -> Track | Non
             if announce:
                 await _notice(chat_id, "queue_finished")
             return None
+        if not queue_manager.is_autoplay(nxt):
+            # somebody chose this song: suggestions picked for an older song (maybe another language) are stale.
+            # When the queue runs out, autoplay will pick again, based on THIS song.
+            queue_manager.drop_autoplay(chat_id)
         if announce:
             await _status(chat_id, "downloading")
         if await _start_stream(chat_id, nxt, status=announce):

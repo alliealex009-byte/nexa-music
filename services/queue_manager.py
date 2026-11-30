@@ -127,3 +127,13 @@ def active_chats() -> list[int]:
 def count_by(chat_id: int, user_id: int) -> int:
     """How many songs this member currently has waiting in the queue."""
     return sum(1 for t in _queues[chat_id] if t.requested_by == user_id)
+
+
+def drop_autoplay(chat_id: int) -> int:
+    """Remove queued autoplay suggestions (they were picked for an older song). Returns how many."""
+    q = _queues[chat_id]
+    keep = [t for t in q if not is_autoplay(t)]
+    dropped = len(q) - len(keep)
+    if dropped:
+        _queues[chat_id] = deque(keep)
+    return dropped
