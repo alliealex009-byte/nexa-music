@@ -1,4 +1,5 @@
 """Shared plumbing for group commands: settings, language, silent mode, command deletion."""
+import asyncio
 import functools
 import logging
 from dataclasses import dataclass
@@ -58,11 +59,13 @@ class Ctx:
 
 
 def query_of(message) -> str:
+    from utils.text import defancy  # fancy Telegram fonts -> plain letters, so search can understand them
+
     if message.command and len(message.command) > 1:
-        return message.text.split(None, 1)[1].strip()
+        return defancy(message.text.split(None, 1)[1].strip())
     r = message.reply_to_message
     if r and (r.text or r.caption):
-        return (r.text or r.caption).strip()
+        return defancy((r.text or r.caption).strip())
     return ""
 
 
@@ -97,7 +100,12 @@ async def respond(message, ctx: Ctx, text: str, rows=None, *, success: bool = Fa
     """Send a reply; success messages are skipped in silent mode (errors always show)."""
     if success and ctx.silent:
         return None
-    return await ui.reply(message, text, rows)
+    mid = await ui.reply(message, text, rows)
+    if success and mid:
+        # a confirmation ("Paused", "Autoplay on"…) only needs to be seen once: tidy it up after a while
+        chat_id = message.chat.id
+        asyncio.get_running_loop().call_later(20, lambda: asyncio.ensure_future(ui.delete(chat_id, mid)))
+    return mid
 
 
 # ------------------------------------------------------------------ owner-only commands

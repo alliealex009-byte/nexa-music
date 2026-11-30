@@ -1,3 +1,4 @@
+import unicodedata
 import html
 import re
 
@@ -43,3 +44,33 @@ def fmt_clock(seconds: int) -> str:
     m, s = divmod(max(int(seconds), 0), 60)
     h, m = divmod(m, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+_SMALL_CAPS = dict(zip("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ", "abcdefghijklmnopqrstuvwxyz"))
+_SMALL_CAPS.update({"ꜱ": "s", "ᴦ": "g", "ʜ": "h", "ɢ": "g", "ɴ": "n", "ʀ": "r", "ʟ": "l", "ʏ": "y", "ɪ": "i", "ʙ": "b"})
+_JUNK = re.compile("[̀-ͯ​-‏⁠︎️‪-‮]")
+
+
+def defancy(text: str) -> str:
+    """Telegram users style their text with special Unicode letters (𝐌𝐑 𝐂𝐋𝐀𝐒𝐒𝐘, ᴘᴏɴɢ, 🅰🅱, Ｆｕｌｌ, ⓒⓘⓡⓒⓛⓔⓓ, Z̶a̶l̶g̶o̶).
+    Turn them into plain letters so search, lyrics and cards can read them. Hindi and other scripts are untouched."""
+    if not text:
+        return ""
+    out = []
+    for ch in unicodedata.normalize("NFKC", text):
+        o = ord(ch)
+        if 0x1F150 <= o <= 0x1F169:      # negative circled A-Z
+            ch = chr(ord("a") + o - 0x1F150)
+        elif 0x1F170 <= o <= 0x1F189:    # negative squared A-Z
+            ch = chr(ord("a") + o - 0x1F170)
+        elif 0x1F1E6 <= o <= 0x1F1FF:    # regional indicator letters
+            ch = chr(ord("a") + o - 0x1F1E6)
+        else:
+            ch = _SMALL_CAPS.get(ch, ch)
+        out.append(ch)
+    return re.sub(r"\s+", " ", _JUNK.sub("", "".join(out))).strip()
+
+
+def err_html(err: str) -> str:
+    """Assistant/setup errors are written by the bot (they may contain <b>); give plain ones a ❌ in front."""
+    return err if err and ord(err[0]) > 127 else f"❌ {err}"
