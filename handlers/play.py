@@ -14,7 +14,7 @@ from services.models import Track
 from utils import guards, permissions, ratelimit
 from utils.guards import Ctx, group_cmd, query_of, with_silent
 from utils.permissions import can_play
-from utils.text import esc, fmt_duration
+from utils.text import err_html, esc, fmt_duration
 
 log = logging.getLogger("play")
 
@@ -55,7 +55,7 @@ def _fail_text(ctx_or_lang, chat_id: int) -> str:
     from services.i18n import t
 
     reason = player.last_error.get(chat_id)
-    key = {"no_vc": "no_vc", "blocked": "yt_blocked", "js": "yt_js", "unavailable": "unavailable", "frozen": "helper_frozen"}.get(reason, "play_failed")
+    key = {"no_vc": "no_vc", "blocked": "yt_blocked", "js": "yt_js", "unavailable": "unavailable", "frozen": "helper_frozen", "helper_banned": "helper_banned", "helper_left": "helper_left"}.get(reason, "play_failed")
     return t(lang, key)
 
 
@@ -176,9 +176,23 @@ async def _mix_tracks(query: str) -> list[Track]:
     return [seed] + related
 
 
+def too_long(track: Track, user_id: int) -> bool:
+    """Same limit for audio and video; the owner is exempt."""
+    return bool(track.duration) and track.duration > config.MAX_TRACK_MINUTES * 60 and user_id != config.OWNER_ID
+
+
+def limit_text() -> str:
+    m = config.MAX_TRACK_MINUTES
+    return f"{m // 60}h {m % 60}m" if m >= 60 and m % 60 else (f"{m // 60}h" if m >= 60 else f"{m} min")
+
+
 async def enqueue_tracks(chat_id: int, tracks: list[Track], user_id: int, user_name: str, *,
                          video: bool = False, force: bool = False) -> tuple[str, int, int]:
-    """Returns (status, position, extra_tracks_queued)."""
+    """Returns (status, position, extra_tracks_queued). status "toolong" = nothing was allowed by the length limit."""
+    allowed = [t for t in tracks if not too_long(t, user_id)]
+    if not allowed:
+        return "toolong", 0, 0
+    tracks = allowed
     for t in tracks:
         t.requested_by, t.requested_name = user_id, user_name
         t.video = video or t.video
@@ -203,6 +217,9 @@ async def _finish(message: Message, ctx: Ctx, progress: int | None, status: str,
         return await _edit_or_send(message, progress, text)
     if status == "full":
         return await _edit_or_send(message, progress, ctx.t("queue_full"))
+    if status == "toolong":
+        return await _edit_or_send(message, progress, f"⏱ That one is too long. The limit is <b>{limit_text()}</b> "
+                                                      "per song or video.")
     if status == "playing":
         if progress:
             await ui.delete(chat_id, progress)
@@ -324,7 +341,7 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
     t_search = time.monotonic() - t0
     err = await joining
     if err:
-        return await _edit_or_send(message, progress, f"❌ {esc(err)}")
+        return await _edit_or_send(message, progress, err_html(err))
 
     uid, name = _requester(message)
     if progress:

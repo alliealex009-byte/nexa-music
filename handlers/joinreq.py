@@ -29,6 +29,17 @@ async def join_request(client: Client, req: ChatJoinRequest):
     user, chat = req.from_user, req.chat
     if user is None or user.is_bot:
         return
+    from services import player
+
+    if any(h.id == user.id for h in player.helpers()):
+        # our own assistant account: let it in right away (needs the "Invite users" right), no verification
+        try:
+            await client.approve_chat_join_request(chat.id, user.id)
+            player._joined.add(chat.id)
+            log.info("approved assistant %s in %s", user.id, chat.id)
+        except Exception as e:
+            log.info("could not approve assistant %s in %s: %s", user.id, chat.id, type(e).__name__)
+        return
     _prune()
     _pending[(chat.id, user.id)] = time.time()
     text = (f"<blockquote>🛂 <b>ᴠᴇʀɪꜰʏ ʏᴏᴜʀ ᴊᴏɪɴ ʀᴇǫᴜᴇsᴛ</b></blockquote>\n"

@@ -6,7 +6,7 @@ from database import subscriptions as subs_db
 from keyboards.inline import playlists_panel
 from services import music_search, player, queue_manager, ui
 from services.models import Track
-from utils.text import esc, fmt_duration
+from utils.text import err_html, esc, fmt_duration
 
 
 async def _limit(user_id: int) -> int:
@@ -111,6 +111,10 @@ async def load_into_queue(client, chat_id: int, pid: int, user) -> tuple[int, st
     for title, url, duration in await pl_db.tracks(pid):
         t = Track(title=title, url=url, duration=duration, source=Track.source_for(url),
                   requested_by=user.id, requested_name=user.first_name)
+        from handlers.play import too_long
+
+        if too_long(t, user.id):
+            continue
         status, _ = await player.play_or_queue(chat_id, t)
         if status == "error":
             return count, "Couldn't start playback (is a voice chat active?)."
@@ -127,4 +131,4 @@ async def play_cmd(client, message):
     if not found:
         return await ui.reply(message, "❌ Playlist not found. Usage: <code>/playplaylist name</code>")
     n, err = await load_into_queue(client, message.chat.id, found[0], message.from_user)
-    await ui.reply(message, f"❌ {esc(err)}" if err else f"✅ Queued {n} tracks from <b>{esc(found[1])}</b>.")
+    await ui.reply(message, err_html(err) if err else f"✅ Queued {n} tracks from <b>{esc(found[1])}</b>.")

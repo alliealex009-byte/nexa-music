@@ -9,7 +9,7 @@ from database import history
 from services import player, queue_manager, ui, vc_monitor
 from services.ui import b
 from utils.guards import group_cmd
-from utils.text import esc
+from utils.text import err_html, esc
 
 _votes: dict[int, tuple[str, set[int]]] = {}  # chat -> (track url, voters)
 
@@ -129,7 +129,7 @@ async def playfav_cmd(client, message, ctx):
     if not found:
         return await ui.reply(message, "❤️ No favourites yet. Use /like while a song is playing.")
     n, err = await load_into_queue(client, message.chat.id, found[0], message.from_user)
-    await ui.reply(message, f"❌ {esc(err)}" if err else f"❤️ Queued {n} of your favourite songs.")
+    await ui.reply(message, err_html(err) if err else f"❤️ Queued {n} of your favourite songs.")
 
 
 # ------------------------------------------------------------------ sleep timer and replay
@@ -179,11 +179,13 @@ async def replay_cmd(client, message, ctx):
         return await ui.reply(message, "Nothing to replay yet.")
     err = await player.ensure_assistant(message.chat.id)
     if err:
-        return await ui.reply(message, f"❌ {esc(err)}")
+        return await ui.reply(message, err_html(err))
     tracks = await music_search.resolve_many(last[1], 1)
     if not tracks:
         return await ui.reply(message, "❌ Couldn't load that song again.")
     status, pos, _ = await enqueue_tracks(message.chat.id, tracks, message.from_user.id, message.from_user.first_name)
+    if status == "toolong":
+        return await ui.reply(message, "⏱ That song is longer than the allowed limit.")
     if status == "error":
         return await ui.reply(message, ctx.t("play_failed"))
     await ui.reply(message, f"🔁 {'Queued' if status == 'queued' else 'Playing'} again: <b>{esc(last[0])}</b>")

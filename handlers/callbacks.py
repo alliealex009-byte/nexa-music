@@ -1,6 +1,7 @@
 import logging
 
 import config
+from utils.text import err_html
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
 from pyrogram.types import CallbackQuery
@@ -84,7 +85,13 @@ async def queue_play_now_cb(client: Client, q: CallbackQuery):
         return await q.answer("That track already started or was removed.", show_alert=True)
     await q.answer("Starting…")
     await ui.delete(chat_id, q.message.id)
-    await player.play_now(chat_id, [track])
+    status, _ = await player.play_now(chat_id, [track])
+    cur = queue_manager.current(chat_id)
+    if status == "playing" and cur is not None:
+        # play_now doesn't announce by itself: without this the old card vanished and no new one appeared
+        from services import nowplaying
+
+        await nowplaying.post(chat_id, cur, settings)
 
 
 async def _safe_answer(q, *args, **kw):
@@ -204,7 +211,7 @@ async def pick_cb(client: Client, q: CallbackQuery):
     await q.answer("Adding…")
     err = await player.ensure_assistant(chat_id)
     if err:
-        return await _edit(q, f"❌ {err}")
+        return await _edit(q, err_html(err))
     status, pos, _ = await enqueue_tracks(chat_id, [track], q.from_user.id, q.from_user.first_name,
                                           video=kind == "vpick")
     lang = settings["language"]
@@ -216,6 +223,10 @@ async def pick_cb(client: Client, q: CallbackQuery):
         text = queued_text(track, pos, 0, lang)
     elif status == "full":
         text = "⚠️ The queue is full."
+    elif status == "toolong":
+        from handlers.play import limit_text
+
+        text = f"⏱ That one is too long. The limit is {limit_text()} per song or video."
     else:
         text = "❌ Couldn't start playback. Is a voice chat active?"
     await _edit(q, text, controls_for(chat_id, settings=settings) if status in ("playing", "queued") else None)

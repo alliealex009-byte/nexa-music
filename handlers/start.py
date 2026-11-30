@@ -1,4 +1,5 @@
 import html
+import logging
 
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
@@ -10,6 +11,8 @@ from database import users as users_db
 from keyboards.inline import help_hub, main_menu
 from services import helptext, ui
 from utils.text import esc
+
+log = logging.getLogger("start")
 
 
 def welcome_text(name: str, proxy_active: bool = False) -> str:
@@ -129,12 +132,14 @@ async def joined(client: Client, message: Message):
 
         by = message.from_user.first_name if message.from_user else "someone"
         await logchat.event(f"➕ <b>Added to a chat</b> by {by}: {await logchat.where(message.chat.id)}")
-        await ui.send(
-            message.chat.id,
-            "🎵 <b>Thanks for adding me!</b>\nMake me an admin (delete messages + invite users), start a "
-            "voice chat and use /play. Settings: /settings · Help: /help",
-            sticky=True,
-        )
+        from services import onboarding
+
+        try:
+            await onboarding.welcome_group(client, message.chat, by)
+        except Exception:
+            log.exception("onboarding failed")
+            await ui.send(message.chat.id, "🎵 <b>Thanks for adding me!</b>\nMake me an admin (delete messages + invite users), "
+                          "start a voice chat and use /play. Settings: /settings · Help: /help", sticky=True)
         return
     settings = await groups_db.get_settings(message.chat.id)
     if not settings.get("welcome"):
@@ -147,7 +152,7 @@ async def joined(client: Client, message: Message):
         avatar = None
         try:
             if getattr(u, "photo", None):
-                path = await client.download_media(u.photo.small_file_id, in_memory=True)
+                path = await client.download_media(u.photo.big_file_id, in_memory=True)
                 avatar = bytes(path.getbuffer()) if path else None
         except Exception:
             avatar = None
@@ -158,3 +163,24 @@ async def joined(client: Client, message: Message):
                 f"<blockquote expandable><b>NAME:</b> {esc(u.first_name or '')}\n<b>ID:</b> <code>{u.id}</code>\n"
                 f"<b>USERNAME:</b> {'@' + u.username if u.username else '—'}</blockquote>")
         await ui.send(message.chat.id, text, None, photo_bytes=img, sticky=False)
+
+
+@Client.on_chat_member_updated()
+async def my_status_changed(client: Client, update):
+    """The bot was just promoted to admin: bring the assistant in and re-check the setup (no spam when demoted)."""
+    try:
+        me = await client.get_me()
+        new, old = update.new_chat_member, update.old_chat_member
+        if not new or new.user.id != me.id or update.chat.type == ChatType.PRIVATE:
+            return
+        was_admin = bool(old) and "administrator" in str(getattr(old, "status", "")).lower()
+        is_admin = "administrator" in str(getattr(new, "status", "")).lower()
+        if is_admin and not was_admin:
+            from services import onboarding
+
+            lines, ready = await onboarding.checklist(client, update.chat.id)
+            await ui.send(update.chat.id, "🛡 <b>Thanks for making me an admin!</b>\n\n" + "\n".join(lines) + "\n\n" +
+                          ("🎉 <b>All set — send /play song name</b>" if ready else "Fix the ⚠️ items above, then /play."),
+                          sticky=True)
+    except Exception:
+        log.exception("chat member update")
