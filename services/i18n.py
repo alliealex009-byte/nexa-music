@@ -24,7 +24,9 @@ STRINGS = {
         "assistant_muted": "🔇 The assistant was muted in the voice chat, so I paused. Unmute it and I'll continue.",
         "assistant_unmuted": "🔊 The assistant is unmuted — resuming.",
         "idle_stopped": "👋 The voice chat has been empty for a while, so I stopped and left to save resources.",
-        "no_vc": "❌ No active voice chat. Start one in this group and try again.",
+        "no_vc": "❌ The voice chat is <b>not on</b>. Start one first (group name → ⋮ → <b>Start voice chat</b>), then /play again.",
+        "helper_banned": "🚫 The assistant account was <b>banned</b> in this group. Unban it (Administrators → Removed users) and try again.",
+        "helper_left": "⚠️ The assistant account is <b>no longer in this group</b>. Send /play again and I'll add it back.",
         "play_failed": "❌ Couldn't play that track. Try another source or search term.",
         "helper_frozen": "⚠️ The assistant account is restricted by Telegram right now, so it can't join voice chats. "
                          "The owner has been told; try again in a minute.",
@@ -60,7 +62,9 @@ STRINGS = {
         "assistant_muted": "🔇 असिस्टेंट को वॉइस चैट में म्यूट कर दिया गया, इसलिए रोक दिया। अनम्यूट करते ही चलेगा।",
         "assistant_unmuted": "🔊 असिस्टेंट अनम्यूट हुआ — फिर चल रहा है।",
         "idle_stopped": "👋 वॉइस चैट काफ़ी देर से खाली थी, इसलिए संसाधन बचाने के लिए बंद कर दिया।",
-        "no_vc": "❌ कोई वॉइस चैट चालू नहीं है। ग्रुप में शुरू करके फिर कोशिश करें।",
+        "no_vc": "❌ वॉइस चैट <b>चालू नहीं</b> है। पहले उसे शुरू करें (ग्रुप नाम → ⋮ → <b>Start voice chat</b>) फिर /play करें।",
+        "helper_banned": "🚫 असिस्टेंट अकाउंट इस ग्रुप में <b>बैन</b> है। उसे अनबैन करें और फिर कोशिश करें।",
+        "helper_left": "⚠️ असिस्टेंट अकाउंट अब इस ग्रुप में <b>नहीं</b> है। फिर /play करें, मैं उसे वापस जोड़ दूँगा।",
         "play_failed": "❌ यह ट्रैक नहीं चल सका। कोई और नाम या सोर्स आज़माएँ।",
         "yt_js": "⚠️ मेरे सर्वर पर YouTube प्लेबैक ठीक से सेट नहीं है। ओनर /diag देख सकते हैं।",
         "yt_blocked": "⚠️ YouTube अभी मेरे सर्वर को ब्लॉक कर रहा है, इसलिए गाना नहीं मिल सका। ओनर को बता दिया गया है। "

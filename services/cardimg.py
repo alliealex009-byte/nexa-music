@@ -29,7 +29,9 @@ _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]")
 
 def _clean(text: str) -> str:
     """Fancy styled letters (𝑹𝒊𝒂 𝙉𝙤 𝘼𝙙𝙨) -> plain ones, and drop emoji: no font here draws either (empty boxes)."""
-    return re.sub(r"\s+", " ", _EMOJI.sub("", unicodedata.normalize("NFKC", text or ""))).strip()
+    from utils.text import defancy
+
+    return re.sub(r"\s+", " ", _EMOJI.sub("", defancy(text or ""))).strip()
 
 
 _SCRIPT_FONTS = [  # (first, last code point, font file names to look for)
@@ -263,28 +265,38 @@ def render_ping(base: bytes | None, latency_ms: int, uptime: str, status: str = 
 
 
 def render_welcome(avatar: bytes | None, name: str, user_id: int, username: str | None, chat_title: str = "",
-                   base: bytes | None = None) -> bytes | None:
+                   base: bytes | None = None, *, greeting: str = "Glad you're here", line: str | None = None,
+                   tagline: str = "Now playing together") -> bytes | None:
+    """New-member card: the person's picture fades in from the right, their details sit on the left."""
     if Image is None:
         return None
     try:
-        bg, art = _canvas(base or avatar)
+        panel_w = 760
+        photo = _open(avatar)
+        if photo is None:  # no picture: show only the logo part (right side) of the banner
+            photo = _open(base)
+            if photo is not None:
+                photo = photo.crop((int(photo.width * 0.62), 0, photo.width, photo.height))
+        bg = Image.new("RGB", (W, H), (12, 12, 18))
+        if photo is not None:
+            bg.paste(ImageOps.fit(photo, (panel_w, H)), (W - panel_w, 0))
+        fade = Image.new("L", (W, H), 0)
+        fd = ImageDraw.Draw(fade)
+        for x in range(W):
+            a = 255 if x < W - panel_w else max(0, int(255 * (1 - (x - (W - panel_w)) / 420)))
+            fd.line([(x, 0), (x, H)], fill=a)
+        bg = Image.composite(Image.new("RGB", (W, H), (12, 12, 18)), bg, fade)
         d = ImageDraw.Draw(bg)
-        d.text((90, 100), "WELCOME", font=_font(44, True), fill=ACCENT)
-        pic = _open(avatar)
-        if pic is not None:
-            size = 360
-            circ = ImageOps.fit(pic, (size, size))
-            mask = Image.new("L", (size, size), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
-            bg.paste(circ, (90, 190), mask)
-        x = 520
-        t, f = _fit_text(d, name, _font, W - x - 70, 80)
-        d.text((x, 220), t, font=f, fill="white")
-        d.text((x, 340), f"ID  {user_id}", font=_font(38, False), fill=(210, 210, 220))
-        d.text((x, 400), f"@{username}" if username else "no username", font=_font(38, False), fill=(210, 210, 220))
+        d.rectangle((90, 190, 98, 330), fill=ACCENT)
+        d.text((124, 180), greeting, font=_font(36, False), fill=(220, 220, 230))
+        t, f = _fit_text(d, name, _font, 640, 104)
+        d.text((120, 225), t, font=f, fill="white")
+        line = line if line is not None else (f"@{username}  ·  {user_id}" if username else f"ID  {user_id}")
+        d.text((124, 380), line, font=_font(30, False), fill=(190, 190, 205))
         if chat_title:
-            c, cf = _fit_text(d, chat_title, _font, W - x - 70, 34, bold=False, min_size=24)
-            d.text((x, 560), c, font=cf, fill=ACCENT)
+            c, cf = _fit_text(d, chat_title, _font, 600, 34, bold=True, min_size=24)
+            d.text((124, 560), c, font=cf, fill=ACCENT)
+        d.text((124, 610), tagline, font=_font(28, False), fill=(160, 160, 175))
         return _jpeg(bg)
     except Exception:
         log.exception("render_welcome")

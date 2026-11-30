@@ -10,9 +10,30 @@ _loop: dict[int, str] = {}  # chat_id -> "track" | "queue" (absent = off)
 _history: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=60))
 
 
+def is_autoplay(track: Track) -> bool:
+    return track.requested_by == 0 and track.requested_name == "Autoplay"
+
+
 def add(chat_id: int, track: Track) -> int | None:
-    """Append. Returns position (1-based) or None if the queue is full."""
+    """Append. Returns position (1-based) or None if the queue is full.
+    A song somebody asked for goes before the autoplay suggestions, so it is never stuck behind them."""
     q = _queues[chat_id]
+    if not is_autoplay(track):
+        items = list(q)
+        first_auto = next((i for i, t in enumerate(items) if is_autoplay(t)), None)
+        if len(items) >= config.MAX_QUEUE:
+            if first_auto is None:
+                return None
+            items.pop()  # make room by dropping the last suggestion
+            first_auto = first_auto if first_auto < len(items) else None
+        if first_auto is None:
+            items.append(track)
+            pos = len(items)
+        else:
+            items.insert(first_auto, track)
+            pos = first_auto + 1
+        _queues[chat_id] = deque(items)
+        return pos
     if len(q) >= config.MAX_QUEUE:
         return None
     q.append(track)

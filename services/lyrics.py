@@ -36,7 +36,9 @@ _NOISE = re.compile(r"\b(official|music|video|audio|lyrics?|lyrical|hd|4k|full|s
 def _tokens(text: str) -> set[str]:
     """Words of a title. Unlike clean_title this keeps everything after a '|' (that is where YouTube titles put
     the song name: 'KK | Dil Ibaadat Kar Raha Hai | Emraan Hashmi')."""
-    text = _NOISE.sub(" ", re.sub(r"\(.*?\)|\[.*?\]", " ", text))
+    from utils.text import defancy
+
+    text = _NOISE.sub(" ", re.sub(r"\(.*?\)|\[.*?\]", " ", defancy(text)))
     return {t for t in re.split(r"[\s_\-|~,.:;/()\[\]&+'\"!?]+", text.lower()) if len(t) > 1}
 
 

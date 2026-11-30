@@ -9,7 +9,7 @@ from pytgcalls.types import MediaStream
 
 import config
 from database import groups as groups_db
-from services import audio_provider, queue_manager
+from services import alerts, audio_provider, queue_manager
 from services.models import Track
 
 log = logging.getLogger("player")
@@ -320,7 +320,14 @@ async def ensure_assistant(chat_id: int) -> str | None:
     me = await assistant_info(helper)
     state = await _member_state(chat_id, helper)
     if state == "banned":
-        return f"The assistant (@{me.username}) is banned in this group. Unban it and try again."
+        try:  # a bot with the "ban users" right can lift the ban itself
+            await _bot.unban_chat_member(chat_id, helper.id)
+            state = "none"
+            log.info("unbanned the assistant in %s", chat_id)
+        except Exception:
+            return (f"🚫 The assistant @{me.username} is <b>banned</b> in this group. Open the group's "
+                    f"<b>Administrators → Removed users</b> list, unban @{me.username} (or give me the \"ban users\" "
+                    "right and I'll do it), then try again.")
     if state == "member":
         _joined.add(chat_id)
         return None
@@ -329,6 +336,11 @@ async def ensure_assistant(chat_id: int) -> str | None:
     try:
         chat = await _bot.get_chat(chat_id)
         target = chat.username or await _bot.export_chat_invite_link(chat_id)
+    except Exception as e:
+        log.info("could not get an invite link: %s", type(e).__name__)
+        return (f"🔗 The assistant @{me.username} isn't in this group yet and I can't invite it. Make me an admin with "
+                f"the <b>Invite users</b> right, or add @{me.username} to the group yourself, then try again.")
+    try:
         await helper.client.join_chat(target)
         _joined.add(chat_id)
         return None
@@ -349,13 +361,43 @@ async def ensure_assistant(chat_id: int) -> str | None:
             except Exception as e2:
                 log.info("could not approve the join request: %s", type(e2).__name__)
             return (
-                f"This group needs admin approval for new members. I sent a join request for @{me.username}: "
+                f"⏳ This group needs admin approval for new members. I sent a join request for @{me.username}: "
                 "approve it under the group's join requests (or give me the \"invite users\" admin right and I'll approve it myself), then try again."
             )
+        if name in ("UserBannedInChannel", "UserRestricted"):
+            alerts.fire(f"🚫 <b>Assistant #{helper.index}</b> (@{me.username}) is limited by Telegram and can't join "
+                        "groups. Check it with @SpamBot.", f"helper_limited{helper.index}", 6 * 3600)
+            return (f"🚫 The assistant @{me.username} is limited by Telegram right now and can't join groups. "
+                    "The owner has been told; please try again later.")
+        if name == "ChannelsTooMuch":
+            alerts.fire(f"⚠️ <b>Assistant #{helper.index}</b> (@{me.username}) is in the maximum number of groups "
+                        "(Telegram limit). Add another helper or run /leaveall.", f"helper_full{helper.index}", 6 * 3600)
+            return (f"⚠️ The assistant @{me.username} has reached Telegram's limit of joined groups. "
+                    "The owner has been told.")
+        if name in ("InviteHashExpired", "InviteHashInvalid"):
+            return "🔗 The group's invite link is no longer valid. Create a new invite link and try again."
+        if name == "UserKicked":
+            return (f"🚫 The assistant @{me.username} was removed from this group. Unban it in the group's "
+                    "removed-users list, then try again.")
         return (
             f"I couldn't add the assistant automatically. Add @{me.username} to this group "
             "(or make me an admin with the invite-users right) and try again."
         )
+
+
+async def vc_is_on(chat_id: int) -> bool | None:
+    """Is a voice chat running in the group? None when I can't tell."""
+    try:
+        from pyrogram import raw
+
+        peer = await _bot.resolve_peer(chat_id)
+        if isinstance(peer, raw.types.InputPeerChannel):
+            full = (await _bot.invoke(raw.functions.channels.GetFullChannel(channel=peer))).full_chat
+        else:
+            full = (await _bot.invoke(raw.functions.messages.GetFullChat(chat_id=peer.chat_id))).full_chat
+        return bool(getattr(full, "call", None))
+    except Exception:
+        return None
 
 
 # ------------------------------------------------------------------ position tracking
@@ -477,6 +519,14 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
         except Exception as e:
             name = type(e).__name__
             last_error[chat_id] = "frozen" if is_frozen_error(e) else "no_vc" if "NoActiveGroupCall" in name else "play"
+            if last_error[chat_id] == "play":  # was the assistant removed or banned while it was playing?
+                try:
+                    state = await _member_state(chat_id, helper_for(chat_id))
+                except Exception:
+                    state = "member"
+                if state != "member":
+                    _joined.discard(chat_id)
+                    last_error[chat_id] = "helper_banned" if state == "banned" else "helper_left"
             log.warning("play failed in %s: %s: %s", chat_id, name, e)
             errors.append((time.time(), chat_id, "play", repr(e)))
             del errors[:-30]
