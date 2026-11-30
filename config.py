@@ -49,7 +49,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.17"
+VERSION = "6.21"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -100,6 +100,7 @@ VIDEO_MAX_HEIGHT = _int("VIDEO_MAX_HEIGHT", 480)  # keep video light on the VPS
 AUDIO_QUALITY = _str("AUDIO_QUALITY") or "HIGH"  # STUDIO | HIGH | MEDIUM | LOW (lower = less CPU/bandwidth)
 MAX_QUEUE = _int("MAX_QUEUE", 50)
 VC_MUTE_PAUSE = _bool("VC_MUTE_PAUSE", False)  # pause when an admin mutes the assistant (off: it misfired)
+MAX_TRACK_MINUTES = _int("MAX_TRACK_MINUTES", 72)  # longest song/video anyone but the owner can play (1.2 h)
 MAX_PER_USER_QUEUE = _int("MAX_PER_USER_QUEUE", 15)  # songs one member may have waiting (admins/owner exempt)
 PLAY_LIMIT = _int("PLAY_LIMIT", 6)  # /play-style commands per member ...
 PLAY_WINDOW = _int("PLAY_WINDOW", 30)  # ... per this many seconds (admins/owner exempt)
