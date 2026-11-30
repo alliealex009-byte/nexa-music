@@ -129,6 +129,10 @@ async def init_db():
         if not await cur.fetchone():  # one time: silent + delete commands on; auto-delete and autoplay off
             await db.execute("UPDATE groups SET silent = 1, delete_commands = 1, auto_delete = 0, autoplay = 0")
             await db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('defaults_v8', '1')")
+        cur = await db.execute("SELECT value FROM kv WHERE key = 'defaults_v9'")
+        if not await cur.fetchone():  # one time: confirmations on (they clean themselves up); admins can switch them off
+            await db.execute("UPDATE groups SET silent = 0")
+            await db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('defaults_v9', '1')")
         await db.commit()
     try:  # the DB holds API keys, proxy logins and cookies
         os.chmod(config.DB_PATH, 0o600)

@@ -11,7 +11,7 @@ DEFAULTS = {
     "play_mode": "everyone",  # who may start playback: everyone | admins | auth
     "delete_commands": True,  # delete users' command messages
     "auto_delete": 0,  # delete bot messages after N minutes (0 = off, 2-7)
-    "silent": True,  # hide plain confirmations ("Paused", "Skipped"…); player and queue cards always show
+    "silent": False,  # True hides plain confirmations ("Paused", "Skipped"…); player and queue cards always show
     "language": "en",
     "autoplay": False,
     "lyrics": False,  # show the Lyrics button and allow /lyrics in this group
