@@ -99,6 +99,9 @@ async def main():
     _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
     if _sf is not None:
         config.SAAVN_FIRST = _sf == "1"
+    _sp = await _cred.get_kv("saavn_proxy")  # set from the owner panel, wins over .env
+    if _sp is not None:
+        config.SAAVN_PROXY = _sp
     await ui.load_emojis()
 
     await bot.start()
