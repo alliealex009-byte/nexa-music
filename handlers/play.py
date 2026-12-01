@@ -50,6 +50,16 @@ def controls_for(chat_id: int, more: bool = False, settings: dict | None = None)
     return nowplaying.controls(chat_id, settings or {}, more)
 
 
+async def fail_text(ctx_or_lang, chat_id: int) -> str:
+    """Failure message; a banned/removed assistant is named (with a tap-to-copy id) so it can be found and unbanned."""
+    text = _fail_text(ctx_or_lang, chat_id)
+    if player.last_error.get(chat_id) in ("helper_banned", "helper_left"):
+        who = await player.helper_who(chat_id)
+        if who:
+            text += "\n\n" + who
+    return text
+
+
 def _fail_text(ctx_or_lang, chat_id: int) -> str:
     lang = ctx_or_lang.lang if isinstance(ctx_or_lang, Ctx) else ctx_or_lang
     from services.i18n import t
@@ -213,7 +223,7 @@ async def _finish(message: Message, ctx: Ctx, progress: int | None, status: str,
                   first: Track):
     chat_id = message.chat.id
     if status == "error":
-        text = _fail_text(ctx, chat_id)
+        text = await fail_text(ctx, chat_id)
         return await _edit_or_send(message, progress, text)
     if status == "full":
         return await _edit_or_send(message, progress, ctx.t("queue_full"))

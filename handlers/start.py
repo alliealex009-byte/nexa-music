@@ -9,7 +9,7 @@ import config
 from database import groups as groups_db
 from database import users as users_db
 from keyboards.inline import help_hub, main_menu
-from services import helptext, ui
+from services import helptext, player, queue_manager, ui
 from utils.text import esc
 
 log = logging.getLogger("start")
@@ -165,12 +165,33 @@ async def joined(client: Client, message: Message):
         await ui.send(message.chat.id, text, None, photo_bytes=img, sticky=False)
 
 
+async def _helper_unbanned(update, old, new):
+    """The owner/admin lifted the assistant's ban: bring it back right away and continue the interrupted song."""
+    was_banned = bool(old) and "banned" in str(getattr(old, "status", "")).lower()
+    now_banned = "banned" in str(getattr(new, "status", "")).lower()
+    if not was_banned or now_banned:
+        return
+    chat_id = update.chat.id
+    player._joined.discard(chat_id)
+    problem = await player.ensure_assistant(chat_id)
+    if problem:
+        return
+    log.info("assistant unbanned in %s: rejoined", chat_id)
+    if player.last_error.get(chat_id) in ("helper_banned", "helper_left") and queue_manager.current(chat_id):
+        player.last_error.pop(chat_id, None)
+        if await player.restart_current(chat_id):
+            await ui.send(chat_id, "✅ The assistant is back — continuing the music.", sticky=False)
+
+
 @Client.on_chat_member_updated()
 async def my_status_changed(client: Client, update):
     """The bot was just promoted to admin: bring the assistant in and re-check the setup (no spam when demoted)."""
     try:
         me = await client.get_me()
         new, old = update.new_chat_member, update.old_chat_member
+        if new and update.chat.type != ChatType.PRIVATE and new.user.id in {h.id for h in player.helpers() if h.id}:
+            await _helper_unbanned(update, old, new)
+            return
         if not new or new.user.id != me.id or update.chat.type == ChatType.PRIVATE:
             return
         was_admin = bool(old) and "administrator" in str(getattr(old, "status", "")).lower()
