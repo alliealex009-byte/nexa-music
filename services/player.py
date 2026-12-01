@@ -269,22 +269,42 @@ async def assistant_info(helper: Helper | None = None):
     return me
 
 
-async def helper_who(chat_id: int) -> str:
-    """HTML line naming the assistant used in this chat: name, @username and a tap-to-copy id (to find it in Removed users)."""
+async def banned_helpers(chat_id: int) -> list[Helper]:
+    out = []
+    for h in list(_helpers):
+        try:
+            if await _member_state(chat_id, h) == "banned":
+                out.append(h)
+        except Exception:
+            pass
+    return out
+
+
+def _helper_line(h: Helper) -> str:
     from html import escape
 
-    try:
-        h = _assign.get(chat_id) or helper_for(chat_id)
-        if h.id is None:
-            await helper_me(h)
-    except Exception:
-        return ""
     bits = [f"Helper #{h.index}"]
     if h.name:
         bits.append(f"<b>{escape(h.name)}</b>")
     if h.username:
         bits.append(f"@{escape(h.username)}")
     return " · ".join(bits) + (f"\n🆔 ID: <code>{h.id}</code>" if h.id else "")
+
+
+async def helper_who(chat_id: int) -> str:
+    """HTML naming every assistant that is banned in this chat (else the assigned one), with tap-to-copy ids."""
+    try:
+        for h in _helpers:
+            if h.id is None:
+                await helper_me(h)
+        bad = await banned_helpers(chat_id)
+        if not bad:
+            h = _assign.get(chat_id) or helper_for(chat_id)
+            bad = [h]
+    except Exception:
+        return ""
+    head = "Banned here:"
+    return head + "\n" + "\n".join(_helper_line(h) for h in bad)
 
 
 async def assistant_id(chat_id: int | None = None) -> int:
@@ -317,9 +337,10 @@ async def _choose_helper(chat_id: int) -> Helper:
     for h in ordered:
         if states[h] == "member":
             return h
-    for h in ordered:
-        if states[h] != "banned":
-            return h
+    # A helper that is banned here must be unbanned first: never quietly play with another account instead.
+    banned = sorted((h for h in ordered if states[h] == "banned"), key=lambda h: h.index)
+    if banned:
+        return banned[0]
     return ordered[0]
 
 
@@ -343,6 +364,7 @@ async def ensure_assistant(chat_id: int) -> str | None:
             state = "none"
             log.info("unbanned the assistant in %s", chat_id)
         except Exception:
+            _assign.pop(chat_id, None)  # not playing here yet: don't count it as load, ask again next time
             return (f"🚫 The assistant is <b>banned</b> in this group. Open the group's "
                     "<b>Administrators → Removed users</b> list and unban it (or give me the \"ban users\" "
                     "right and I'll do it), then try again.\n\n" + await helper_who(chat_id))
@@ -547,6 +569,7 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
                     state = "member"
                 if state != "member":
                     _joined.discard(chat_id)
+                    _assign.pop(chat_id, None)  # next /play picks a helper that is in the group / not banned
                     last_error[chat_id] = "helper_banned" if state == "banned" else "helper_left"
             log.warning("play failed in %s: %s: %s", chat_id, name, e)
             errors.append((time.time(), chat_id, "play", repr(e)))
