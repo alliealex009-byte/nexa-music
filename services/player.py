@@ -269,6 +269,24 @@ async def assistant_info(helper: Helper | None = None):
     return me
 
 
+async def helper_who(chat_id: int) -> str:
+    """HTML line naming the assistant used in this chat: name, @username and a tap-to-copy id (to find it in Removed users)."""
+    from html import escape
+
+    try:
+        h = _assign.get(chat_id) or helper_for(chat_id)
+        if h.id is None:
+            await helper_me(h)
+    except Exception:
+        return ""
+    bits = [f"Helper #{h.index}"]
+    if h.name:
+        bits.append(f"<b>{escape(h.name)}</b>")
+    if h.username:
+        bits.append(f"@{escape(h.username)}")
+    return " · ".join(bits) + (f"\n🆔 ID: <code>{h.id}</code>" if h.id else "")
+
+
 async def assistant_id(chat_id: int | None = None) -> int:
     helper = helper_for(chat_id) if chat_id is not None else _helpers[0]
     if helper.id is None:
@@ -325,9 +343,9 @@ async def ensure_assistant(chat_id: int) -> str | None:
             state = "none"
             log.info("unbanned the assistant in %s", chat_id)
         except Exception:
-            return (f"🚫 The assistant @{me.username} is <b>banned</b> in this group. Open the group's "
-                    f"<b>Administrators → Removed users</b> list, unban @{me.username} (or give me the \"ban users\" "
-                    "right and I'll do it), then try again.")
+            return (f"🚫 The assistant is <b>banned</b> in this group. Open the group's "
+                    "<b>Administrators → Removed users</b> list and unban it (or give me the \"ban users\" "
+                    "right and I'll do it), then try again.\n\n" + await helper_who(chat_id))
     if state == "member":
         _joined.add(chat_id)
         return None
