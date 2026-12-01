@@ -173,8 +173,12 @@ async def _helper_unbanned(update, old, new):
         return
     chat_id = update.chat.id
     player._joined.discard(chat_id)
+    assigned = player._assign.get(chat_id)
+    if assigned is not None and await player._member_state(chat_id, assigned) != "member":
+        player._assign.pop(chat_id, None)  # the helper that was here is gone/banned: let the unbanned one come back
     problem = await player.ensure_assistant(chat_id)
-    if problem:
+    if problem:  # e.g. another helper is still banned here: tell them which one
+        await ui.send(chat_id, problem, sticky=False)
         return
     log.info("assistant unbanned in %s: rejoined", chat_id)
     if player.last_error.get(chat_id) in ("helper_banned", "helper_left") and queue_manager.current(chat_id):
