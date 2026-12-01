@@ -36,6 +36,8 @@ PROMPTS = {
                  "Set names button. I delete your message afterwards.",
     "helperphone": "📱 <b>Add helper by phone</b>\nSend the account's phone number with country code "
                    "(e.g. <code>+1 555 123 4567</code>). The login goes through this account's own proxy.",
+    "saavnproxy": "🎼 <b>JioSaavn proxy</b>\nSend a proxy (socks5, socks4 or http):\n<code>host:port</code>\n<code>host:port:user:pass</code>\n"
+                  "<code>socks5://user:pass@host:port</code>\nIt is health-checked first. Only used for JioSaavn, never for YouTube.",
     "broadcast": "📣 <b>Broadcast</b>\nSend the message to send to every user who started the bot (plain text).",
 }
 
@@ -54,6 +56,15 @@ async def render(page: str) -> tuple[str, list]:
         return helpers.overview(), kb.helpers_menu(player.helpers(), len(player.helpers()) < config.MAX_HELPERS)
     if page == "backup":
         return mongo_backup.describe(), kb.backup_menu(mongo_backup.enabled())
+    if page == "sp":
+        cur = config.SAAVN_PROXY
+        state = f"<code>{esc(proxy_manager.mask(cur))}</code>" if cur else "none (JioSaavn uses the server's own connection)"
+        note = ""
+        if not any(ops_public(b) for b in config.SAAVN_API_BASES):
+            note = ("\n\n⚠️ Your JioSaavn API is a local container, so this proxy is not used. "
+                    "(Only public hosts such as saavn.dev go through it.)")
+        return (f"🎼 <b>JioSaavn proxy</b>\nCurrent: {state}\nUsed only for JioSaavn searches, not for YouTube.{note}",
+                kb.saavn_proxy_menu(bool(cur)))
     if page == "premium":
         return "💎 <b>Premium users</b>\nGrant or revoke premium (more playlists).", kb.premium_menu()
     return (
@@ -69,9 +80,19 @@ async def show(chat_id: int, page: str, notes: list[str] | None = None):
     await ui.send(chat_id, text, rows, sticky=True)
 
 
+def ops_public(base: str) -> bool:
+    from services import saavn
+
+    return saavn._public(base)
+
+
+PARENT = {"saavnproxy": "sp", "addkey": "keys", "addproxy": "proxies", "cookie": "cookies", "cookie_site": "cookies", "emoji": "emoji",
+          "grant": "premium", "revoke": "premium", "addhelper": "helpers", "helperphone": "helpers"}
+
+
 async def _prompt(q, action: str, **extra):
     PENDING[q.from_user.id] = {"action": action, **extra}
-    await ui.edit_cb(q, PROMPTS.get(action, "Send the value.").format(**extra), kb.cancel_menu())
+    await ui.edit_cb(q, PROMPTS.get(action, "Send the value.").format(**extra), kb.cancel_menu(PARENT.get(action, "")))
 
 
 @Client.on_message(filters.command(["owner", "panel"]))
@@ -100,6 +121,15 @@ async def own_cb(client, q):
     if area == "home":
         PENDING.pop(uid, None)
         return await _answer(q, page("home"))
+    if area == "sp":
+        if act == "set":
+            return await _answer(q, _prompt(q, "saavnproxy"))
+        if act == "rm":
+            config.SAAVN_PROXY = ""
+            await cred.set_kv("saavn_proxy", "")
+            return await _answer(q, page("sp"), "Removed")
+        PENDING.pop(uid, None)
+        return await _answer(q, page("sp"))
     if area in ("keys", "proxies", "cookies", "emoji", "premium", "helpers", "backup"):
         PENDING.pop(uid, None)
         return await _answer(q, page(area))
@@ -107,7 +137,7 @@ async def own_cb(client, q):
         PENDING.pop(uid, None)
         await helpers.login_cancel(uid)
         _BROADCAST.pop(uid, None)
-        return await _answer(q, page("home"), "Cancelled")
+        return await _answer(q, page(act if act in PARENT.values() else "home"), "Cancelled")
     if area == "stats":
         await ui.edit_cb(q, await ops.stats_text(), [[kb.BACK]])
     elif area == "av":
@@ -156,7 +186,7 @@ async def own_cb(client, q):
             return await _answer(q, _prompt(q, "helperphone"))
         if act == "check":
             await q.answer("Checking assistants…")
-            return await ui.edit_cb(q, await helpers.check_all(), [[kb.BACK_HELPERS]] if hasattr(kb, "BACK_HELPERS") else [[kb.BACK]])
+            return await ui.edit_cb(q, await helpers.check_all(), [[kb.BACK_HELPERS]])
         if act == "brand":
             await q.answer("Updating profiles… (can take a minute)")
             report = await helpers.brand_all(force=True)
@@ -183,7 +213,7 @@ async def own_cb(client, q):
             return await page("cookies", await ops.verify_spotify_cookies())
         if act == "test":
             await q.answer("Testing… (up to 90s)")
-            await ui.edit_cb(q, "🔍 Testing every YouTube account against a real video…", [[kb.BACK]])
+            await ui.edit_cb(q, "🔍 Testing every YouTube account against a real video…", [[kb.BACK_COOKIES]])
             return await page("cookies", await ops.verify_all_youtube())
         if act == "rm":
             await cred.remove_cookies(arg)
@@ -283,6 +313,23 @@ async def pending_input(client, message):
             if progress:
                 await ui.delete(chat, progress)
             return await show(chat, "proxies", lines)
+        if action == "saavnproxy":
+            await _forget(message)
+            try:
+                url = proxy_manager.normalize(text)
+            except proxy_manager.ProxyError as e:
+                PENDING[uid] = state
+                return await ui.send(chat, f"❌ {esc(str(e))}", kb.cancel_menu("sp"))
+            progress = await ui.send(chat, "🔎 Checking the proxy…")
+            ok, ms = await proxy_manager.check(url)
+            if progress:
+                await ui.delete(chat, progress)
+            if not ok:
+                PENDING[uid] = state
+                return await ui.send(chat, "❌ That proxy didn't answer. Send another one, or cancel.", kb.cancel_menu("sp"))
+            config.SAAVN_PROXY = url
+            await cred.set_kv("saavn_proxy", url)
+            return await show(chat, "sp", [f"✅ Saved ({ms} ms)."])
         if action == "cookie_site":
             site = text.split()[0] if text else ""
             try:
@@ -290,7 +337,7 @@ async def pending_input(client, message):
             except cookie_manager.CookieError as e:
                 return await show(chat, "cookies", [f"❌ {esc(str(e))}"])
             PENDING[uid] = {"action": "cookie", "service": service}
-            return await ui.send(chat, PROMPTS["cookie"].format(service=esc(service)), kb.cancel_menu())
+            return await ui.send(chat, PROMPTS["cookie"].format(service=esc(service)), kb.cancel_menu(PARENT.get(action, "")))
         if action == "addhelper":
             session = (message.text or "").strip()
             await _forget(message)
@@ -308,7 +355,7 @@ async def pending_input(client, message):
             PENDING[uid] = {"action": "helpercode"}
             return await ui.send(chat, "📨 A code was sent to that account in Telegram.\n<b>Type it with spaces or dashes</b> "
                                  "(e.g. <code>1 2 3 4 5</code>) — Telegram cancels the login if the code is sent as one plain number.",
-                                 kb.cancel_menu())
+                                 kb.cancel_menu(PARENT.get(action, "")))
         if action in ("helpercode", "helperpass"):
             await _forget(message)
             fn = helpers.login_code if action == "helpercode" else helpers.login_password
@@ -316,10 +363,10 @@ async def pending_input(client, message):
             if result == "PASSWORD":
                 PENDING[uid] = {"action": "helperpass"}
                 return await ui.send(chat, "🔐 This account has two-step verification. Send its password "
-                                     "(I delete your message).", kb.cancel_menu())
+                                     "(I delete your message).", kb.cancel_menu(PARENT.get(action, "")))
             if result.startswith("RETRY:"):
                 PENDING[uid] = state
-                return await ui.send(chat, result[6:], kb.cancel_menu())
+                return await ui.send(chat, result[6:], kb.cancel_menu(PARENT.get(action, "")))
             return await show(chat, "helpers", [result])
         if action == "cookie":
             service = state["service"]
@@ -329,14 +376,14 @@ async def pending_input(client, message):
             except (cookie_manager.CookieError, ValueError) as e:
                 await _forget(message)
                 PENDING[uid] = state  # let them try again
-                return await ui.send(chat, f"❌ {esc(ops.scrub(str(e)))}\nSend the file again, or cancel.", kb.cancel_menu())
+                return await ui.send(chat, f"❌ {esc(ops.scrub(str(e)))}\nSend the file again, or cancel.", kb.cancel_menu(PARENT.get(action, "")))
             await _forget(message)
             return await show(chat, "cookies", [note, "Your message was deleted."])
         if action == "emoji":
             emoji_id = _custom_emoji_id(message) or (text if text.isdigit() else None)
             if not emoji_id:
                 PENDING[uid] = state
-                return await ui.send(chat, "That wasn't a premium emoji. Send one premium emoji (or its numeric id).", kb.cancel_menu())
+                return await ui.send(chat, "That wasn't a premium emoji. Send one premium emoji (or its numeric id).", kb.cancel_menu(PARENT.get(action, "")))
             await cred.set_emoji(state["name"], emoji_id)
             ui.set_emoji(state["name"], emoji_id)
             return await show(chat, "emoji", [f"✅ <b>{esc(state['name'])}</b> → {ui.em(state['name'], '✨')}"])
@@ -344,22 +391,22 @@ async def pending_input(client, message):
             parts = text.split()
             if len(parts) != 2 or not all(p.isdigit() for p in parts):
                 PENDING[uid] = state
-                return await ui.send(chat, "Send: <code>user_id days</code>", kb.cancel_menu())
+                return await ui.send(chat, "Send: <code>user_id days</code>", kb.cancel_menu(PARENT.get(action, "")))
             await subs_db.grant(int(parts[0]), int(parts[1]))
             return await show(chat, "premium", [f"✅ Granted {parts[1]} days to {parts[0]}."])
         if action == "revoke":
             if not text.isdigit():
                 PENDING[uid] = state
-                return await ui.send(chat, "Send the numeric user id.", kb.cancel_menu())
+                return await ui.send(chat, "Send the numeric user id.", kb.cancel_menu(PARENT.get(action, "")))
             await subs_db.revoke(int(text))
             return await show(chat, "premium", ["✅ Revoked."])
         if action == "broadcast":
             if not text:
                 PENDING[uid] = state
-                return await ui.send(chat, "Send the text to broadcast.", kb.cancel_menu())
+                return await ui.send(chat, "Send the text to broadcast.", kb.cancel_menu(PARENT.get(action, "")))
             _BROADCAST[uid] = text
             count = len(await users_db.all_user_ids())
             return await ui.send(chat, f"📣 <b>Preview</b>\n\n{esc(text)}", kb.confirm_broadcast(count), sticky=True)
     except Exception:
         log.exception("panel input failed (%s)", action)
-        await ui.send(chat, "⚠️ That failed — see the bot log.", kb.cancel_menu())
+        await ui.send(chat, "⚠️ That failed — see the bot log.", kb.cancel_menu(PARENT.get(action, "")))

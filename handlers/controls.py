@@ -125,4 +125,5 @@ async def volume_cmd(client, message, ctx):
     await groups_db.set_setting(message.chat.id, "volume", vol)
     if queue_manager.current(message.chat.id):
         await player.set_volume(message.chat.id, vol)
-    await respond(message, ctx, f"🔊 Volume: {vol}%", success=True)
+    warn = "\n⚠️ Above 100% the sound can crackle/distort. Use 100% for the cleanest audio." if vol > 100 else ""
+    await respond(message, ctx, f"🔊 Volume: {vol}%{warn}", success=True)
