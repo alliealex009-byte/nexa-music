@@ -5,6 +5,15 @@ from services.ui import b
 BACK = b("⬅️ Back", "own:home", emoji="back")
 
 
+def back(page: str = "home"):
+    """Back button that returns to a given owner-panel page."""
+    return b("⬅️ Back", f"own:{page}", emoji="back")
+
+
+BACK_HELPERS = back("helpers")
+BACK_COOKIES = back("cookies")
+
+
 def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
     return [
         [b("📊 Stats", "own:stats", style="primary"), b("🎧 Active VCs", "own:av", style="primary")],
@@ -18,7 +27,7 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
            style="success" if vplay_on else "danger")],
         [b(f"🎼 JioSaavn first: {'ON' if saavn_first else 'OFF'}", "own:saavn",
            style="success" if saavn_first else "danger")],
-        [b("🔎 Run diagnostics", "own:diag", style="primary")],
+        [b("🎼 JioSaavn proxy", "own:sp", style="primary"), b("🔎 Run diagnostics", "own:diag", style="primary")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
 
@@ -85,8 +94,9 @@ def premium_menu():
     return [[b("➕ Grant premium", "own:pr:grant", style="success"), b("➖ Revoke", "own:pr:revoke", style="danger")], [BACK]]
 
 
-def cancel_menu():
-    return [[b("✖️ Cancel", "own:cancel", style="danger")]]
+def cancel_menu(page: str = ""):
+    """Cancel returns to the page the prompt came from (home when not given)."""
+    return [[b("✖️ Cancel", f"own:cancel:{page}" if page else "own:cancel", style="danger")]]
 
 
 def confirm_broadcast(count: int):
@@ -112,3 +122,10 @@ def backup_menu(enabled: bool):
     rows = [[b("💾 Back up now", "own:bk:now", style="success")]] if enabled else []
     rows.append([BACK])
     return rows
+
+
+def saavn_proxy_menu(has: bool):
+    row = [b("🔁 Change proxy" if has else "➕ Set proxy", "own:sp:set", style="success")]
+    if has:
+        row.append(b("🗑 Remove", "own:sp:rm", style="danger"))
+    return [row, [BACK]]
