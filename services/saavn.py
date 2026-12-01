@@ -74,6 +74,28 @@ def _bases() -> list[str]:
     return bases
 
 
+def _public(base: str) -> bool:
+    """True for internet hosts; a docker service name (jiosaavn-api), localhost or a private IP never uses the proxy."""
+    from urllib.parse import urlparse
+
+    host = urlparse(base).hostname or ""
+    if "." not in host or host.startswith(("10.", "127.", "192.168.", "172.")):
+        return False
+    return True
+
+
+def _connector(base: str):
+    if not config.SAAVN_PROXY or not _public(base):
+        return None
+    try:
+        from aiohttp_socks import ProxyConnector
+
+        return ProxyConnector.from_url(config.SAAVN_PROXY, rdns=True)
+    except Exception as e:
+        log.info("saavn proxy unusable: %s", type(e).__name__)
+        return None
+
+
 async def _get(path: str, params: dict):
     """Try every configured host in turn; raise the last error if none answers."""
     global _good
@@ -81,7 +103,7 @@ async def _get(path: str, params: dict):
     timeout = aiohttp.ClientTimeout(total=15)
     for base in _bases():
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with aiohttp.ClientSession(timeout=timeout, connector=_connector(base)) as s:
                 async with s.get(f"{base}{path}", params=params) as r:
                     r.raise_for_status()
                     data = await r.json(content_type=None)
@@ -110,6 +132,11 @@ def _results(data) -> list[dict]:
 
 
 async def search(query: str, limit: int = 5) -> list[Track]:
+    return (await search_checked(query, limit))[0]
+
+
+async def search_checked(query: str, limit: int = 5) -> tuple[list[Track], bool]:
+    """(tracks, answered). answered=False means no JioSaavn host replied (down/limited), as opposed to 'no such song'."""
     try:
         if config.SAAVN_API_STYLE == "legacy":
             data = await _get("/result/", {"query": query, "lyrics": "false"})
@@ -117,9 +144,9 @@ async def search(query: str, limit: int = 5) -> list[Track]:
             data = await _get("/search/songs", {"query": query, "limit": limit})
     except Exception as e:
         log.info("saavn search failed: %s", type(e).__name__)
-        return []
+        return [], False
     out = [t for t in (to_track(s) for s in _results(data)[:limit]) if t]
-    return out
+    return out, True
 
 
 async def from_link(link: str) -> Track | None:

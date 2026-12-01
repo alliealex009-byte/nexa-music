@@ -247,19 +247,22 @@ async def _saavn_first(track: Track) -> str | None:
     global _saavn_misses, _saavn_off_until
     if not config.SAAVN_FIRST or track.video or time.time() < _saavn_off_until:
         return None
-    found = await saavn.search(_clean_title(track.title), 3)
+    found, answered = await saavn.search_checked(_clean_title(track.title), 3)
     for f in found:
         if f.stream_url and (not track.duration or not f.duration or abs(f.duration - track.duration) <= 20):
             _saavn_misses = 0
             log.info("JioSaavn-first hit for %s", track.title)
             return f.stream_url
+    if answered:
+        _saavn_misses = 0  # JioSaavn works, it just doesn't have this song (English/Punjabi/remix...): not a fault
+        return None
     _saavn_misses += 1
     if _saavn_misses >= 5:
         _saavn_misses = 0
         _saavn_off_until = time.time() + 1800
         if alert_hook:
-            await alert_hook("🎼 <b>JioSaavn-first paused for 30 min</b> — 5 searches in a row found nothing "
-                             "(JioSaavn may be limiting or down). Songs use YouTube meanwhile.")
+            await alert_hook("🎼 <b>JioSaavn-first paused for 30 min</b> — JioSaavn didn't answer 5 times in a row "
+                             "(it is limiting this server or is down). Songs use YouTube meanwhile.")
     return None
 
 
