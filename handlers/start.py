@@ -162,7 +162,7 @@ async def joined(client: Client, message: Message):
         text = (f"<blockquote>👋 <b>ᴡᴇʟᴄᴏᴍᴇ</b> {name}</blockquote>\n"
                 f"<blockquote expandable><b>NAME:</b> {esc(u.first_name or '')}\n<b>ID:</b> <code>{u.id}</code>\n"
                 f"<b>USERNAME:</b> {'@' + u.username if u.username else '—'}</blockquote>")
-        await ui.send(message.chat.id, text, None, photo_bytes=img, sticky=False)
+        await ui.send(message.chat.id, text, None, photo_bytes=img, sticky=False, spoiler=config.WELCOME_SPOILER)
 
 
 async def _helper_unbanned(update, old, new):

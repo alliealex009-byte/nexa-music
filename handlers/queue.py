@@ -38,7 +38,18 @@ async def _allowed(client, message, ctx) -> bool:
 @Client.on_message(filters.command(["queue", "q"]) & filters.group)
 @group_cmd
 async def queue_cmd(client, message, ctx):
-    await ui.reply(message, queue_text(message.chat.id))
+    chat_id = message.chat.id
+    cur, ups = queue_manager.current(chat_id), queue_manager.upcoming(chat_id)
+    if cur:
+        from services import cardimg, nowplaying
+
+        total = sum((t.duration or 0) for t in ups)
+        img = await cardimg.render(cardimg.render_queue_list, await cardimg.fetch(nowplaying.thumbnail_for(cur)),
+                                   cur.title, [t.title for t in ups], fmt_duration(total) + " left" if total else "")
+        if img:
+            return await ui.send(chat_id, "📋 <b>Queue</b> · /remove N · /clear · /shuffle", None, reply_to=message.id,
+                                 photo_bytes=img, sticky=False)
+    await ui.reply(message, queue_text(chat_id))
 
 
 @Client.on_message(filters.command(with_silent(guards.REMOVE)) & filters.group)
