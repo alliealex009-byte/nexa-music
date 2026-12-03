@@ -143,7 +143,7 @@ async def _post(method: str, params: dict, rows, files: dict | None = None):
 
 
 async def send(chat_id: int, text: str, rows=None, *, reply_to: int | None = None, photo: str | None = None,
-               sticky: bool = False, photo_bytes: bytes | None = None) -> int | None:
+               sticky: bool = False, photo_bytes: bytes | None = None, spoiler: bool = False) -> int | None:
     """Send a message. Returns its id (None if it could not be sent at all)."""
     params: dict = {"chat_id": chat_id, "parse_mode": "HTML"}
     files = None
@@ -170,6 +170,8 @@ async def send(chat_id: int, text: str, rows=None, *, reply_to: int | None = Non
         params.update(text=text, link_preview_options={"is_disabled": True})
     if reply_to:
         params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+    if spoiler and method == "sendPhoto":
+        params["has_spoiler"] = True  # the picture is blurred until someone taps it
     try:
         res = await _post(method, params, rows, files)
         mid = res["message_id"]
@@ -177,20 +179,21 @@ async def send(chat_id: int, text: str, rows=None, *, reply_to: int | None = Non
             _photo_ids[photo] = res["photo"][-1]["file_id"]
     except Exception as e:
         log.warning("raw send failed (%s); using fallback", e)
-        mid = await _fallback_send(chat_id, text, rows, reply_to, photo)
+        mid = await _fallback_send(chat_id, text, rows, reply_to, photo, bool(spoiler))
     if mid:
         await _schedule_delete(chat_id, mid, sticky)
     return mid
 
 
-async def _fallback_send(chat_id, text, rows, reply_to, photo):
+async def _fallback_send(chat_id, text, rows, reply_to, photo, spoiler=False):
     if _bot is None:
         return None
     text = strip_emoji_tags(text)
     try:
         if photo:
             m = await _bot.send_photo(chat_id, photo, caption=text, parse_mode=ParseMode.HTML,
-                                      reply_markup=plain_markup(rows), reply_to_message_id=reply_to)
+                                      reply_markup=plain_markup(rows), reply_to_message_id=reply_to,
+                                      has_spoiler=spoiler)
         else:
             m = await _bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, reply_markup=plain_markup(rows),
                                         reply_to_message_id=reply_to, disable_web_page_preview=True)

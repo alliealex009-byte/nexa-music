@@ -13,7 +13,7 @@ import aiohttp
 log = logging.getLogger("cardimg")
 
 try:
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 except Exception:  # pragma: no cover
     Image = None
 
@@ -224,28 +224,119 @@ def render_player(cover: bytes | None, title: str, subtitle: str, duration: int,
         return None
 
 
+def _glass(base, box, radius: int, tint: int = 40):
+    """Apple-style 'liquid glass' panel on an RGBA image: blurred, brightened backdrop, soft shadow, rim light, top sheen."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    sh = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((x0, y0 + 14, x1, y1 + 14), radius, fill=(0, 0, 0, 90))
+    base = Image.alpha_composite(base, sh.filter(ImageFilter.GaussianBlur(26)))
+    crop = base.crop(box).filter(ImageFilter.GaussianBlur(22)).convert("RGB")
+    crop = ImageEnhance.Brightness(ImageEnhance.Color(crop).enhance(1.35)).enhance(1.12).convert("RGBA")
+    crop.alpha_composite(Image.new("RGBA", (w, h), (255, 255, 255, tint)))
+    sheen = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sheen)
+    for i in range(h // 2):
+        sd.line((0, i, w, i), fill=(255, 255, 255, int(70 * (1 - i / (h / 2)) ** 2)))
+    crop.alpha_composite(sheen)
+    rim = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).rounded_rectangle((1, 1, w * 2 - 2, h * 2 - 2), radius * 2, outline=(255, 255, 255, 150), width=4)
+    crop.alpha_composite(rim.resize((w, h), Image.LANCZOS))
+    mask = Image.new("L", (w * 2, h * 2), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius * 2, fill=255)
+    base.paste(crop, (x0, y0), mask.resize((w, h), Image.LANCZOS))
+    return base
+
+
 def render_queue(cover: bytes | None, title: str, requested_by: str, number: int, in_line: int, starts_in: str,
                  fallback: bytes | None = None) -> bytes | None:
+    """'Queued #NN' card in the liquid-glass style: the song's own cover, blurred, behind glass panels."""
     if Image is None:
         return None
     try:
-        bg, art = _canvas(cover, fallback)
+        _, art = _canvas(cover, fallback)
+        bg = art.convert("RGB").resize((W, W)).crop((0, 140, W, 140 + H)).filter(ImageFilter.GaussianBlur(40))
+        bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
+        bg = _glass(bg, (80, 90, W - 80, H - 90), 56, 34)
+        bg = _glass(bg, (130, 140, 470, 480), 44, 20)
+        m = _rounded(art, 300, 34)
+        bg.paste(m, (150, 160), m)
         d = ImageDraw.Draw(bg)
-        d.rounded_rectangle((70, 70, W - 70, H - 70), 40, fill=(0, 0, 0))
-        bg2 = Image.blend(bg, Image.new("RGB", (W, H), (0, 0, 0)), 0.35)
-        bg.paste(bg2)
+        x = 530
+        tag = f"#{number:02d}  QUEUED"
+        tw = int(d.textlength(tag, font=_font(26, True)))
+        bg = _glass(bg, (x, 140, x + tw + 56, 196), 28, 50)
         d = ImageDraw.Draw(bg)
-        d.text((120, 110), f"QUEUED  #{number:02d}", font=_font(54, True), fill="white")
-        d.text((120, 185), f"{in_line} IN LINE  |  STARTS IN {starts_in}", font=_font(30), fill=ACCENT)
-        d.rounded_rectangle((120, 270, W - 120, 560), 28, fill=(20, 20, 28))
-        mask = _rounded(art, 220, 24)
-        bg.paste(mask, (150, 305), mask)
-        t, f = _fit_text(d, title, _font, W - 520, 46, min_size=30)
-        d.text((410, 340), t, font=f, fill="white")
-        d.text((410, 415), f"Requested by {_clean(requested_by)}", font=_font(30, False), fill=(190, 190, 200))
-        return _jpeg(bg)
+        d.text((x + 26, 148), tag, font=_font(26, True), fill="white")
+        t, f = _fit_text(d, title, _font, W - x - 130, 60, min_size=32)
+        d.text((x, 225), t, font=f, fill="white")
+        by = f"Requested by {_clean(requested_by)}"
+        bf = _font(30, False, by)
+        while d.textlength(by, font=bf) > W - x - 130 and len(by) > 12:
+            by = by[:-2].rstrip() + "…"
+        d.text((x, 305), by, font=bf, fill=(255, 255, 255, 215))
+        left, right = f"{in_line} in line", f"starts in {str(starts_in).lower()}"
+        pf = _font(32, True)
+        lw, rw = int(d.textlength(left, font=pf)) + 60, int(d.textlength(right, font=pf)) + 60
+        bg = _glass(bg, (x, 390, x + lw, 460), 35, 46)
+        bg = _glass(bg, (x + lw + 20, 390, x + lw + 20 + rw, 460), 35, 46)
+        d = ImageDraw.Draw(bg)
+        d.text((x + 30, 405), left, font=pf, fill="white")
+        d.text((x + lw + 50, 405), right, font=pf, fill="white")
+        d.text((140, 520), "RIA MUSIC", font=_font(30, True), fill=(255, 255, 255, 235))
+        return _jpeg(bg.convert("RGB"))
     except Exception:
         log.exception("render_queue")
+        return None
+
+
+def render_queue_list(cover: bytes | None, now_title: str, upcoming: list[str], total_text: str = "",
+                      fallback: bytes | None = None) -> bytes | None:
+    """/queue card (liquid glass): 'NOW' + up to 7 next songs in one or two columns, '+N more' when longer."""
+    if Image is None:
+        return None
+    try:
+        _, art = _canvas(cover, fallback)
+        bg = art.convert("RGB").resize((W, W)).crop((0, 140, W, 140 + H)).filter(ImageFilter.GaussianBlur(40))
+        bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
+        bg = _glass(bg, (60, 40, W - 60, H - 40), 50, 30)
+        d = ImageDraw.Draw(bg)
+        d.text((110, 62), "QUEUE", font=_font(40, True), fill="white")
+        d.text((290, 76), "RIA MUSIC", font=_font(26, True), fill=(255, 255, 255, 200))
+        slots = [("NOW", now_title or "—")] + [(f"{i:02d}", t) for i, t in enumerate(upcoming[:7], 2)]
+        more = max(0, len(upcoming) - 7)
+        n_up = len(upcoming)
+        info = f"{n_up + 1} song{'s' if n_up else ''}" + (f"  |  {total_text}" if total_text else "")
+        d.text((W - 110 - d.textlength(info, font=_font(28)), 72), info, font=_font(28), fill=(255, 255, 255, 225))
+        two = len(slots) > 4
+        colw = 540 if two else W - 200
+        for i, (tag, title) in enumerate(slots):
+            col, row = divmod(i, 4) if two else (0, i)
+            x0, yy = 100 + col * 570, 130 + row * 120
+            bg = _glass(bg, (x0, yy, x0 + colw, yy + 100), 30, 70 if tag == "NOW" else 30)
+            d = ImageDraw.Draw(bg)
+            if tag == "NOW":
+                m = _rounded(art, 64, 14)
+                bg.paste(m, (x0 + 18, yy + 18), m)
+                d = ImageDraw.Draw(bg)
+            else:
+                ov = Image.new("RGBA", bg.size, (0, 0, 0, 0))
+                ImageDraw.Draw(ov).ellipse((x0 + 18, yy + 18, x0 + 82, yy + 82), fill=(255, 255, 255, 60),
+                                           outline=(255, 255, 255, 150), width=2)
+                bg = Image.alpha_composite(bg, ov)
+                d = ImageDraw.Draw(bg)
+                nf = _font(28, True)
+                d.text((x0 + 50 - d.textlength(tag, font=nf) / 2, yy + 34), tag, font=nf, fill="white")
+            d.text((x0 + 104, yy + 14), "NOW PLAYING" if tag == "NOW" else f"UP NEXT #{tag}", font=_font(22, True),
+                   fill=(255, 255, 255, 235) if tag == "NOW" else (255, 255, 255, 190))
+            t, f = _fit_text(d, title, _font, colw - 130, 32, min_size=22)
+            d.text((x0 + 104, yy + 46), t, font=f, fill="white")
+        if more:
+            tx = f"+{more} more in the queue"
+            d.text((W / 2 - d.textlength(tx, font=_font(28, True)) / 2, H - 100), tx, font=_font(28, True), fill=(255, 255, 255, 230))
+        return _jpeg(bg.convert("RGB"))
+    except Exception:
+        log.exception("render_queue_list")
         return None
 
 
