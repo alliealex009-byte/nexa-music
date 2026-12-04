@@ -1,3 +1,4 @@
+import config
 from pyrogram import Client, filters
 
 from database import groups as groups_db
@@ -39,17 +40,27 @@ async def _allowed(client, message, ctx) -> bool:
 @group_cmd
 async def queue_cmd(client, message, ctx):
     chat_id = message.chat.id
-    cur, ups = queue_manager.current(chat_id), queue_manager.upcoming(chat_id)
-    if cur:
-        from services import cardimg, nowplaying
-
-        total = sum((t.duration or 0) for t in ups)
-        img = await cardimg.render(cardimg.render_queue_list, await cardimg.fetch(nowplaying.thumbnail_for(cur)),
-                                   cur.title, [t.title for t in ups], fmt_duration(total) + " left" if total else "")
-        if img:
-            return await ui.send(chat_id, "📋 <b>Queue</b> · /remove N · /clear · /shuffle", None, reply_to=message.id,
-                                 photo_bytes=img, sticky=False)
+    img = await list_card(chat_id)
+    if img:
+        return await ui.send(chat_id, "📋 <b>Queue</b> · /remove N · /clear · /shuffle", None, reply_to=message.id,
+                             photo_bytes=img, sticky=False)
     await ui.reply(message, queue_text(chat_id))
+
+
+async def list_card(chat_id: int) -> bytes | None:
+    """The glass queue card for a chat (None when nothing is playing or the picture can't be made)."""
+    cur, ups = queue_manager.current(chat_id), queue_manager.upcoming(chat_id)
+    if not cur:
+        return None
+    from services import cardimg, nowplaying
+
+    def item(t):
+        return (t.title, t.requested_name or "—", fmt_duration(t.duration) if t.duration else "")
+
+    total = sum((t.duration or 0) for t in ups)
+    return await cardimg.render(cardimg.render_queue_list, await cardimg.fetch(nowplaying.thumbnail_for(cur)),
+                                item(cur), [item(t) for t in ups], fmt_duration(total) + " left" if total else "",
+                                await cardimg.fetch(config.WELCOME_IMAGE))
 
 
 @Client.on_message(filters.command(with_silent(guards.REMOVE)) & filters.group)

@@ -251,6 +251,10 @@ def starts_in(chat_id: int, pos: int) -> int:
     return left + sum(t.duration or 0 for t in ahead)
 
 
+LIST_FROM = 3          # queued #02 and #03 get the single-song card, #04 and later the full line-up card
+_list_cards: dict[int, int] = {}  # chat -> message id of the latest line-up card (replaced by the next one)
+
+
 async def _send_queued(message, progress, first, pos, extra, ctx):
     from services import cardimg
     from services.ui import b
@@ -266,12 +270,24 @@ async def _send_queued(message, progress, first, pos, extra, ctx):
     rows = [[b("▶️ Play Now", f"qnow:{pos}", style="success", emoji="play"),
              b("⏭ Skip", "ctl:skip", style="primary", emoji="skip")],
             [b("✖️ Close", "close", style="danger", emoji="close")]]
-    cover = await cardimg.fetch(nowplaying.thumbnail_for(first))
-    img = await cardimg.render(cardimg.render_queue, cover, first.title, first.requested_name or "—", pos + 1,
-                               in_line, eta, await cardimg.fetch(config.WELCOME_IMAGE))
+    img = None
+    if pos + 1 > LIST_FROM:  # 3rd queued song on: show the whole line-up (who asked what) instead of one song
+        from handlers import queue as queue_handler
+
+        img = await queue_handler.list_card(chat_id)
+        if img:
+            old = _list_cards.pop(chat_id, None)
+            if old:
+                await ui.delete(chat_id, old)
+    if not img:
+        cover = await cardimg.fetch(nowplaying.thumbnail_for(first))
+        img = await cardimg.render(cardimg.render_queue, cover, first.title, first.requested_name or "—", pos + 1,
+                                   in_line, eta, await cardimg.fetch(config.WELCOME_IMAGE))
     mid = await ui.send(chat_id, text, rows, photo_bytes=img) if img else None
     if mid:
         first.queued_mid = mid
+        if pos + 1 > LIST_FROM:
+            _list_cards[chat_id] = mid
         if progress:
             await ui.delete(chat_id, progress)
         return

@@ -131,7 +131,10 @@ async def joined(client: Client, message: Message):
         from services import logchat
 
         by = message.from_user.first_name if message.from_user else "someone"
-        await logchat.event(f"➕ <b>Added to a chat</b> by {by}: {await logchat.where(message.chat.id)}")
+        from services import grouplinks
+
+        await logchat.event(f"➕ <b>Added to a chat</b> by {by}: {await logchat.where(message.chat.id)}"
+                            + await grouplinks.log_text(client, message.chat.id))
         from services import onboarding
 
         try:
@@ -203,6 +206,11 @@ async def my_status_changed(client: Client, update):
         if is_admin and not was_admin:
             from services import onboarding
 
+            from services import grouplinks, logchat
+
+            extra = await grouplinks.log_text(client, update.chat.id)  # first time only: the link is now possible
+            if extra:
+                await logchat.event(f"🔗 <b>Group link</b> {await logchat.where(update.chat.id)}{extra}")
             lines, ready = await onboarding.checklist(client, update.chat.id)
             await ui.send(update.chat.id, "🛡 <b>Thanks for making me an admin!</b>\n\n" + "\n".join(lines) + "\n\n" +
                           ("🎉 <b>All set — send /play song name</b>" if ready else "Fix the ⚠️ items above, then /play."),

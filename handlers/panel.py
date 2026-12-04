@@ -121,6 +121,24 @@ async def own_cb(client, q):
     if area == "home":
         PENDING.pop(uid, None)
         return await _answer(q, page("home"))
+    if area == "links":
+        import os
+
+        await q.answer("Collecting links… this can take a minute")
+        await ui.edit_cb(q, "🔗 <b>Collecting group links…</b>\nThis can take a minute with many groups.", [[kb.BACK]])
+        from services import grouplinks
+
+        text = await grouplinks.collect(client)
+        path = os.path.join(config.DATA_DIR, "group_links.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        n = text.splitlines()[1] if len(text.splitlines()) > 1 else ""
+        await client.send_document(q.message.chat.id, path, caption=f"🔗 Group links\n{n}")
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return await page("home")
     if area == "sp":
         if act == "set":
             return await _answer(q, _prompt(q, "saavnproxy"))
