@@ -28,6 +28,7 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
         [b(f"🎼 JioSaavn first: {'ON' if saavn_first else 'OFF'}", "own:saavn",
            style="success" if saavn_first else "danger")],
         [b("🎼 JioSaavn proxy", "own:sp", style="primary"), b("🔎 Run diagnostics", "own:diag", style="primary")],
+        [b("🔗 Group links", "own:links", style="primary")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
 
