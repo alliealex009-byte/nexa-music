@@ -290,50 +290,59 @@ def render_queue(cover: bytes | None, title: str, requested_by: str, number: int
         return None
 
 
-def render_queue_list(cover: bytes | None, now_title: str, upcoming: list[str], total_text: str = "",
-                      fallback: bytes | None = None) -> bytes | None:
-    """/queue card (liquid glass): 'NOW' + up to 7 next songs in one or two columns, '+N more' when longer."""
+def render_queue_list(cover: bytes | None, now: tuple[str, str, str], upcoming: list[tuple[str, str, str]],
+                      total_text: str = "", fallback: bytes | None = None) -> bytes | None:
+    """Queue card (liquid glass): the playing song + up to 7 next ones, one per row, each with who requested it and
+    its length. now / upcoming items are (title, requested_by, length_text). Taller with more songs, '+N more' after 7."""
     if Image is None:
         return None
     try:
         _, art = _canvas(cover, fallback)
-        bg = art.convert("RGB").resize((W, W)).crop((0, 140, W, 140 + H)).filter(ImageFilter.GaussianBlur(40))
-        bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
-        bg = _glass(bg, (60, 40, W - 60, H - 40), 50, 30)
-        d = ImageDraw.Draw(bg)
-        d.text((110, 62), "QUEUE", font=_font(40, True), fill="white")
-        d.text((290, 76), "RIA MUSIC", font=_font(26, True), fill=(255, 255, 255, 200))
-        slots = [("NOW", now_title or "—")] + [(f"{i:02d}", t) for i, t in enumerate(upcoming[:7], 2)]
+        shown = upcoming[:7]
         more = max(0, len(upcoming) - 7)
-        n_up = len(upcoming)
-        info = f"{n_up + 1} song{'s' if n_up else ''}" + (f"  |  {total_text}" if total_text else "")
-        d.text((W - 110 - d.textlength(info, font=_font(28)), 72), info, font=_font(28), fill=(255, 255, 255, 225))
-        two = len(slots) > 4
-        colw = 540 if two else W - 200
-        for i, (tag, title) in enumerate(slots):
-            col, row = divmod(i, 4) if two else (0, i)
-            x0, yy = 100 + col * 570, 130 + row * 120
-            bg = _glass(bg, (x0, yy, x0 + colw, yy + 100), 30, 70 if tag == "NOW" else 30)
+        rows = [("NOW", *now)] + [(f"{i:02d}", *u) for i, u in enumerate(shown, 2)]
+        CW, CH = 1280, 150 + len(rows) * 124 + (148 if more else 48)
+        bg = art.convert("RGB").resize((CW, CW)).crop((0, 0, CW, min(CH, CW))).filter(ImageFilter.GaussianBlur(44))
+        if CH > CW:
+            bg = bg.resize((CW, CH))
+        bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
+        bg = _glass(bg, (50, 40, CW - 50, CH - 40), 54, 30)
+        d = ImageDraw.Draw(bg)
+        d.text((100, 66), "QUEUE", font=_font(46, True), fill="white")
+        d.text((300, 82), "RIA MUSIC", font=_font(28, True), fill=(255, 255, 255, 200))
+        info = f"{len(upcoming) + 1} song{'s' if upcoming else ''}" + (f"  |  {total_text}" if total_text else "")
+        d.text((CW - 100 - d.textlength(info, font=_font(30)), 76), info, font=_font(30), fill=(255, 255, 255, 225))
+        y = 150
+        for tag, title, by, dur in rows:
+            hot = tag == "NOW"
+            bg = _glass(bg, (90, y, CW - 90, y + 110), 32, 70 if hot else 30)
             d = ImageDraw.Draw(bg)
-            if tag == "NOW":
-                m = _rounded(art, 64, 14)
-                bg.paste(m, (x0 + 18, yy + 18), m)
-                d = ImageDraw.Draw(bg)
+            if hot:
+                m = _rounded(art, 74, 16)
+                bg.paste(m, (110, y + 18), m)
             else:
                 ov = Image.new("RGBA", bg.size, (0, 0, 0, 0))
-                ImageDraw.Draw(ov).ellipse((x0 + 18, yy + 18, x0 + 82, yy + 82), fill=(255, 255, 255, 60),
-                                           outline=(255, 255, 255, 150), width=2)
+                ImageDraw.Draw(ov).ellipse((110, y + 18, 184, y + 92), fill=(255, 255, 255, 60), outline=(255, 255, 255, 150), width=2)
                 bg = Image.alpha_composite(bg, ov)
-                d = ImageDraw.Draw(bg)
-                nf = _font(28, True)
-                d.text((x0 + 50 - d.textlength(tag, font=nf) / 2, yy + 34), tag, font=nf, fill="white")
-            d.text((x0 + 104, yy + 14), "NOW PLAYING" if tag == "NOW" else f"UP NEXT #{tag}", font=_font(22, True),
-                   fill=(255, 255, 255, 235) if tag == "NOW" else (255, 255, 255, 190))
-            t, f = _fit_text(d, title, _font, colw - 130, 32, min_size=22)
-            d.text((x0 + 104, yy + 46), t, font=f, fill="white")
+            d = ImageDraw.Draw(bg)
+            if not hot:
+                nf = _font(30, True)
+                d.text((147 - d.textlength(tag, font=nf) / 2, y + 36), tag, font=nf, fill="white")
+            label = ("NOW PLAYING" if hot else f"UP NEXT #{tag}") + (f"   ·   {dur}" if dur else "")
+            d.text((210, y + 14), label, font=_font(22, True), fill=(255, 255, 255, 215))
+            rb = _clean(by or "—")
+            rf = _font(28, True, rb)
+            while d.textlength(rb, font=rf) > 250 and len(rb) > 4:
+                rb = rb[:-2].rstrip() + "…"
+            sf = _font(20, False)
+            d.text((CW - 120 - d.textlength("requested by", font=sf), y + 20), "requested by", font=sf, fill=(255, 255, 255, 170))
+            d.text((CW - 120 - d.textlength(rb, font=rf), y + 50), rb, font=rf, fill="white")
+            t, f = _fit_text(d, title, _font, CW - 210 - 120 - 290, 34, min_size=24)
+            d.text((210, y + 46), t, font=f, fill="white")
+            y += 124
         if more:
             tx = f"+{more} more in the queue"
-            d.text((W / 2 - d.textlength(tx, font=_font(28, True)) / 2, H - 100), tx, font=_font(28, True), fill=(255, 255, 255, 230))
+            d.text((CW / 2 - d.textlength(tx, font=_font(30, True)) / 2, CH - 100), tx, font=_font(30, True), fill=(255, 255, 255, 230))
         return _jpeg(bg.convert("RGB"))
     except Exception:
         log.exception("render_queue_list")
