@@ -83,6 +83,28 @@ CREATE TABLE IF NOT EXISTS lyrics_cache (
     payload TEXT,
     updated INTEGER
 );
+CREATE TABLE IF NOT EXISTS afk (
+    user_id INTEGER PRIMARY KEY,
+    reason TEXT,
+    since INTEGER
+);
+CREATE TABLE IF NOT EXISTS whispers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER,
+    from_id INTEGER,
+    from_name TEXT,
+    to_id INTEGER,
+    text TEXT,
+    ts INTEGER
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER,
+    user_id INTEGER,
+    reply_to INTEGER,
+    due INTEGER,
+    text TEXT
+);
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
