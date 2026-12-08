@@ -129,6 +129,8 @@ async def main():
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
     loop = asyncio.get_event_loop()
+    from handlers import extras
+    extras._ensure_loop()
     loop.create_task(health.heartbeat_loop())
     loop.create_task(health.cookie_loop())
     loop.create_task(health.backup_loop())

@@ -49,7 +49,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.35"
+VERSION = "6.39"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -69,6 +69,7 @@ SAAVN_API_BASES = [b.strip().rstrip("/") for b in os.getenv("SAAVN_API_BASE", "h
 SAAVN_API_BASE = SAAVN_API_BASES[0] if SAAVN_API_BASES else ""
 SAAVN_API_STYLE = os.getenv("SAAVN_API_STYLE", "dev").lower()  # dev | legacy
 SAAVN_PROXY = os.getenv("SAAVN_PROXY", "").strip()  # optional socks5/http proxy used only for public JioSaavn hosts
+SAAVN_STRICT_MATCH = _bool("SAAVN_STRICT_MATCH", True)  # JioSaavn result must have the same song title (0 = old behaviour: length only)
 SAAVN_FIRST = _bool("SAAVN_FIRST", False)  # default for "JioSaavn first"; the owner-panel button overrides it
 SAAVN_FALLBACK = _bool("SAAVN_FALLBACK", True)  # try JioSaavn when YouTube fails
 
