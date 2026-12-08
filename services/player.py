@@ -541,8 +541,7 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
         return False
     if track.thumbnail:  # warm the card picture while the voice chat connects
         asyncio.create_task(_warm_cover(track.thumbnail))
-    if status:
-        await _status(chat_id, "starting")  # awaited on purpose: a late edit would overwrite the live card
+    starting = asyncio.ensure_future(_status(chat_id, "starting")) if status else None  # runs while we connect
     _switching.add(chat_id)
     try:
         try:
@@ -577,6 +576,11 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
             return False
         _started_at[chat_id] = time.monotonic()
     finally:
+        if starting:
+            try:
+                await starting  # a late edit would overwrite the live card, so finish it before returning
+            except Exception:
+                pass
         # keep ignoring events for a moment: the old stream's "ended" arrives late
         asyncio.get_running_loop().call_later(1.5, _switching.discard, chat_id)
     _source[chat_id] = src

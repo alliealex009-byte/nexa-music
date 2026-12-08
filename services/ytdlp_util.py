@@ -1,6 +1,7 @@
 """Shared yt-dlp plumbing: cookies jar, SOCKS5 proxies (then direct), thread offloading."""
 import asyncio
 import logging
+import os
 import shutil
 import time
 
@@ -21,9 +22,19 @@ def js_runtime() -> str | None:
     return None
 
 
+def _cache_dir():
+    """Keep yt-dlp's player/signature cache on the data volume so it survives restarts (faster first play)."""
+    path = os.path.join(config.DATA_DIR, "ytdlp-cache")
+    try:
+        os.makedirs(path, exist_ok=True)
+        return path
+    except OSError:
+        return None
+
+
 def base_opts(proxy: str | None = None, jar: str | None = None) -> dict:
     opts = {"quiet": True, "no_warnings": True, "noprogress": True, "geo_bypass": True, "socket_timeout": 20, "retries": 2,
-            "remote_components": ["ejs:github"]}  # challenge-solver scripts (also bundled with yt-dlp[default])
+            "remote_components": ["ejs:github"], "cachedir": _cache_dir()}  # challenge-solver scripts (also bundled with yt-dlp[default])
     runtime = js_runtime()
     if runtime:
         opts["js_runtimes"] = {runtime: {}}

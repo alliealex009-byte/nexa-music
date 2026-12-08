@@ -158,6 +158,8 @@ async def _url_playable(url: str) -> bool:
 
 
 _direct_fails = 0
+_direct_fails_at = 0.0
+DIRECT_RETRY_SECONDS = 900  # after this long, try streaming directly again (downloading is the slow path)
 
 # ---- media cache: a song already on disk is never downloaded again -------------------------------------
 _VID = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([\w-]{11})")
@@ -188,7 +190,9 @@ def cached_path(url: str, video: bool) -> str | None:
 
 
 async def _youtube_source(track: Track, retry: bool = False) -> str | None:
-    global _direct_fails
+    global _direct_fails, _direct_fails_at
+    if _direct_fails and time.time() - _direct_fails_at > DIRECT_RETRY_SECONDS:
+        _direct_fails = 0  # a temporary problem must not slow every song until the next restart
     # stream URLs are locked to the IP that requested them, so with proxies in use the file is
     # downloaded through the proxy and played from disk. Without proxies, stream the URL directly.
     hit = cached_path(track.url, track.video)
@@ -197,19 +201,23 @@ async def _youtube_source(track: Track, retry: bool = False) -> str | None:
         return hit
     use_proxy = ytdlp_util.proxy_mode_active() and bool(await proxy_manager.pick())
     try:
+        t0 = time.time()
         if use_proxy or track.video or _direct_fails >= 2:
             path, _ = await ytdlp_util.run(_download_work(track.url, track.video, track))
+            log.info("timing: download path took %.1fs", time.time() - t0)
             _after_download()
             return path if os.path.exists(path) else None
         url, _ = await ytdlp_util.run(_extract_work(track.url, False, track), use_proxy=False)
         if url and not await _url_playable(url):
             # a stream URL that answers 403/404 gives a silent call ("assistant joined, no sound"): download instead
-            _direct_fails += 1  # after 2 misses go straight to download (saves a wasted extraction)
+            _direct_fails += 1
+            _direct_fails_at = time.time()  # after 2 misses go straight to download (saves a wasted extraction)
             log.info("direct stream URL not playable; downloading %s", track.url)
             path, _ = await ytdlp_util.run(_download_work(track.url, False, track))
             _after_download()
             return path if os.path.exists(path) else None
         _direct_fails = 0
+        log.info("timing: direct stream ready in %.1fs", time.time() - t0)
         return url
     except Exception as e:
         track.error = classify(e)
@@ -228,13 +236,72 @@ def _clean_title(title: str) -> str:
     return re.sub(r"\s+", " ", title).strip(" -")
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"[^\w]+", " ", (s or "").lower()).strip()
+
+
+def _overlap(a: str, b: str) -> tuple[float, float]:
+    """(share of the shorter title's words found in the other, character similarity) of two normalised titles."""
+    from difflib import SequenceMatcher
+
+    ta, tb = {w for w in a.split() if len(w) > 1}, {w for w in b.split() if len(w) > 1}
+    return len(ta & tb) / max(1, min(len(ta), len(tb))), SequenceMatcher(None, a, b).ratio()
+
+
+def _title_match(wanted: str, found: str, close_length: bool = False) -> bool:
+    """Is the JioSaavn result really the song that was asked for? Compares the cleaned titles (word overlap + similarity).
+    When the length is almost identical too (close_length) a weaker title match is enough."""
+    a, b = _norm(_clean_title(wanted)), _norm(_clean_title(found))
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    contain, ratio = _overlap(a, b)
+    if close_length:
+        return contain >= 0.5 or ratio >= 0.65
+    return contain >= 0.75 or ratio >= 0.8
+
+
+def _pick_saavn(track: Track, found: list) -> "Track | None":
+    for f in found:
+        if not f.stream_url:
+            continue
+        gap = abs(f.duration - track.duration) if track.duration and f.duration else None
+        if gap is not None and gap > 20:
+            continue
+        if not config.SAAVN_STRICT_MATCH or _title_match(track.title, f.title, close_length=gap is not None and gap <= 8):
+            return f
+    return None
+
+
+def _fuller_query(title: str) -> str:
+    """Second search when the short one finds nothing: keep the first two '|' parts (song + film), drop brackets/noise."""
+    parts = [x.strip() for x in title.split("|")[:2]]
+    return _clean_title(" ".join(re.sub(r"\(.*?\)|\[.*?\]", " ", x) for x in parts))
+
+
+async def _saavn_lookup(track: Track):
+    """(match or None, answered). One search normally; a second, fuller one only when the first found nothing usable."""
+    q1 = _clean_title(track.title)
+    found, answered = await saavn.search_checked(q1, 5)
+    hit = _pick_saavn(track, found)
+    if hit or not answered:
+        return hit, answered
+    q2 = _fuller_query(track.title)
+    if q2 and _norm(q2) != _norm(q1):
+        found, answered2 = await saavn.search_checked(q2, 5)
+        hit = _pick_saavn(track, found)
+        answered = answered or answered2
+    return hit, answered
+
+
 async def _saavn_fallback(track: Track) -> str | None:
     if not config.SAAVN_FALLBACK or track.video:
         return None
-    found = await saavn.search(_clean_title(track.title), 1)
-    if found and found[0].stream_url:
-        log.info("using JioSaavn fallback for %s", track.title)
-        return found[0].stream_url
+    f, _ = await _saavn_lookup(track)
+    if f:
+        log.info("using JioSaavn fallback for %s -> %s", track.title, f.title)
+        return f.stream_url
     return None
 
 
@@ -247,12 +314,11 @@ async def _saavn_first(track: Track) -> str | None:
     global _saavn_misses, _saavn_off_until
     if not config.SAAVN_FIRST or track.video or time.time() < _saavn_off_until:
         return None
-    found, answered = await saavn.search_checked(_clean_title(track.title), 3)
-    for f in found:
-        if f.stream_url and (not track.duration or not f.duration or abs(f.duration - track.duration) <= 20):
-            _saavn_misses = 0
-            log.info("JioSaavn-first hit for %s", track.title)
-            return f.stream_url
+    f, answered = await _saavn_lookup(track)
+    if f:
+        _saavn_misses = 0
+        log.info("JioSaavn-first hit for %s -> %s", track.title, f.title)
+        return f.stream_url
     if answered:
         _saavn_misses = 0  # JioSaavn works, it just doesn't have this song (English/Punjabi/remix...): not a fault
         return None

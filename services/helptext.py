@@ -21,6 +21,8 @@ PAGES = {
         "/like — save this song to your favourites · /playfav — play them · /favorites — list them\n"
         "/sleep [minutes] — stop the music later · /replay — play the last song again\n"
         "/history · /mystats — your recent songs and stats · /invite — add me to a group\n"
+        "/afk [reason] — mark yourself away · /whisper [@user] text — secret message only they can read · "
+        "/remind 30m text — set a reminder (/reminders to list)\n"
         "<i>Reply to an audio/video file with /play to play it.</i>"
     ),
     "admin": (
