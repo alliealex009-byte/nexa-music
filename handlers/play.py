@@ -365,6 +365,10 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
         joining.cancel()
         return await _edit_or_send(message, progress, ctx.t("not_found"))
     t_search = time.monotonic() - t0
+    if not force and queue_manager.current(chat_id) is None and not too_long(tracks[0], _requester(message)[0]):
+        # nothing is playing: start fetching the audio now, while the assistant is still joining the voice chat
+        from services import audio_provider
+        asyncio.ensure_future(audio_provider.prefetch(tracks[0]))
     err = await joining
     if err:
         return await _edit_or_send(message, progress, err_html(err))
