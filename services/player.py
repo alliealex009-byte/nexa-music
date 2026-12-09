@@ -47,6 +47,7 @@ muted: set[int] = set()
 _clock: dict[int, dict] = {}  # playback position tracking
 _source: dict[int, str] = {}  # what ffmpeg is currently reading (for seek/restart)
 _joined: set[int] = set()
+_verified_at: dict[int, float] = {}
 last_error: dict[int, str] = {}
 
 # UI hooks, set by handlers: async fn(chat_id, ...) -> None
@@ -247,6 +248,7 @@ def _reset(chat_id: int):
     manual_paused.discard(chat_id)
     auto_paused.discard(chat_id)
     muted.discard(chat_id)
+    _verified_at.pop(chat_id, None)
     _clock.pop(chat_id, None)
     _source.pop(chat_id, None)
 
@@ -531,6 +533,7 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     async def _progress(pct, speed, eta):
         await _status(chat_id, f"dl:{pct}:{int(speed or 0)}:{int(eta or 0)}")
 
+    fresh = chat_id not in _source  # first song of a session: the only time a stale call can bite
     token = audio_provider.progress_cb.set(_progress if status else None)
     try:
         src = await audio_provider.get_source(track)
@@ -588,6 +591,8 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     auto_paused.discard(chat_id)
     muted.discard(chat_id)
     _clock_start(chat_id, seek)
+    if fresh and time.monotonic() - _verified_at.get(chat_id, 0) > 300:
+        asyncio.get_running_loop().create_task(_verify_in_call(chat_id, track, src, seek))
     settings = await groups_db.get_settings(chat_id)
     if settings["volume"] != 100:
         await _call(chat_id, "volume", settings["volume"])
@@ -595,6 +600,40 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     if ahead:
         asyncio.get_running_loop().create_task(audio_provider.prefetch(ahead[0]))
     return True
+
+
+async def _verify_in_call(chat_id: int, track: Track, src: str, seek: int):
+    """After a start: is the assistant really listed in the voice chat? When a call was ended and a new one started, the
+    library can believe it is still connected and "play" into nothing — the bot shows playing but nobody hears it.
+    If the assistant never appears, leave and join again."""
+    try:
+        me = await assistant_id(chat_id)
+        for delay in (2.5, 3, 4):
+            await asyncio.sleep(delay)
+            if queue_manager.current(chat_id) is not track:
+                return  # song changed meanwhile; the next start verifies again
+            try:
+                parts = await participants(chat_id)
+            except Exception:
+                return  # can't read the list: unknown, never guess
+            if not parts:
+                return  # an empty list proves nothing (not loaded yet) — never restart a song on that
+            if any(getattr(p, "user_id", None) == me for p in parts):
+                _verified_at[chat_id] = time.monotonic()
+                return
+        log.warning("assistant not found in the voice chat of %s although playing — rejoining", chat_id)
+        _switching.add(chat_id)
+        try:
+            await _call(chat_id, "leave")
+            await asyncio.sleep(1)
+            await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))
+            _started_at[chat_id] = time.monotonic()
+            _clock_start(chat_id, seek)
+            _verified_at[chat_id] = time.monotonic()
+        finally:
+            asyncio.get_running_loop().call_later(2, _switching.discard, chat_id)
+    except Exception as e:
+        log.warning("voice chat check failed in %s: %s", chat_id, e)
 
 
 async def play_or_queue(chat_id: int, track: Track) -> tuple[str, int]:

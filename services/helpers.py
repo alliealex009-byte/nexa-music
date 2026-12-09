@@ -335,22 +335,34 @@ async def _finish_login(uid: int) -> str:
 
 async def watchdog(interval: int = 45):
     """Notice helper accounts whose Telegram connection died (endless "Connection lost" / socket.send errors),
-    stop routing chats to them and try to reconnect. Without this a dead helper makes every /play time out."""
+    stop routing chats to them and try to reconnect. Without this a dead helper makes every /play time out.
+    A busy server (many downloads / video encoding) can make every check time out at once: that is not a dead
+    connection, so when ALL helpers fail together nothing is torn down, and it takes 3 failures in a row."""
     while True:
         await asyncio.sleep(interval)
-        for h in list(player.helpers()):
+        hs = list(player.helpers())
+        results = []
+        for h in hs:
             try:
-                await asyncio.wait_for(h.client.get_me(), 12)
+                await asyncio.wait_for(h.client.get_me(), 25)
+                results.append((h, None))
+            except Exception as e:
+                results.append((h, e))
+        all_failed = len(hs) > 1 and all(e is not None for _, e in results)
+        for h, e in results:
+            if e is None:
                 if not h.healthy:
                     log.info("helper #%s is reachable again", h.index)
                     alerts.fire(f"✅ <b>Assistant #{h.index}</b> is reachable again.", f"helper_ok{h.index}", 300)
                 h.healthy, h.fails = True, 0
                 continue
-            except Exception as e:
-                h.fails += 1
-                h.last_error = type(e).__name__
-                log.warning("helper #%s health check failed (%s) x%s", h.index, type(e).__name__, h.fails)
-            if h.fails >= 2:
+            h.last_error = type(e).__name__
+            if all_failed:
+                log.warning("all helpers are slow to answer (%s) — the server or network is busy; not reconnecting", h.last_error)
+                continue
+            h.fails += 1
+            log.warning("helper #%s health check failed (%s) x%s", h.index, type(e).__name__, h.fails)
+            if h.fails >= 3:
                 if h.healthy:
                     h.healthy = False
                     alerts.fire(f"⚠️ <b>Assistant #{h.index}</b> stopped answering ({getattr(h, 'last_error', 'no reply')}). "
@@ -358,7 +370,7 @@ async def watchdog(interval: int = 45):
                     for chat in [c for c, x in player._assign.items() if x is h]:
                         player._assign.pop(chat, None)  # next /play picks a healthy helper
                         player._joined.discard(chat)
-                if h.fails in (2, 6, 12):  # reconnect now, then again every few minutes
+                if h.fails in (3, 7, 13):  # reconnect now, then again every few minutes
                     try:
                         await asyncio.wait_for(h.client.stop(), 20)
                     except Exception:
@@ -366,5 +378,5 @@ async def watchdog(interval: int = 45):
                     try:
                         await asyncio.wait_for(h.client.start(), 40)
                         log.info("helper #%s reconnected", h.index)
-                    except Exception as e:
-                        log.warning("helper #%s reconnect failed: %s", h.index, type(e).__name__)
+                    except Exception as e2:
+                        log.warning("helper #%s reconnect failed: %s", h.index, type(e2).__name__)

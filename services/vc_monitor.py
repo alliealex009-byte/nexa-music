@@ -11,6 +11,7 @@ log = logging.getLogger("vcmon")
 
 _empty_ticks: dict[int, int] = {}
 _empty_since: dict[int, float] = {}
+_last_count: dict[int, int] = {}
 _mute_paused: set[int] = set()  # chats paused because the assistant was muted in the voice chat
 
 
@@ -33,6 +34,7 @@ def forget(chat_id: int):
     _mute_paused.discard(chat_id)
     _empty_ticks.pop(chat_id, None)
     _empty_since.pop(chat_id, None)
+    _last_count.pop(chat_id, None)
 
 
 async def humans_in_call(chat_id: int) -> int | None:
@@ -68,7 +70,11 @@ async def tick(now: float | None = None) -> list[tuple[int, str]]:
                 await player._notice(chat_id, "assistant_unmuted")
         count = await humans_in_call(chat_id)
         if count is None:
+            log.info("voice-chat monitor: cannot read the listeners in %s", chat_id)
             continue
+        if count != _last_count.get(chat_id):
+            _last_count[chat_id] = count
+            log.info("voice-chat monitor: %s listener(s) in %s (auto-pause %s)", count, chat_id, settings["auto_pause"])
         if count > 0:
             _empty_ticks.pop(chat_id, None)
             _empty_since.pop(chat_id, None)
