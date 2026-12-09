@@ -113,12 +113,6 @@ async def count_groups() -> int:
         return (await cur.fetchone())[0]
 
 
-async def all_group_ids() -> list[int]:
-    async with connect() as db:
-        cur = await db.execute("SELECT chat_id FROM groups ORDER BY added_at")
-        return [r[0] for r in await cur.fetchall()]
-
-
 async def count_by_kind() -> dict:
     async with connect() as db:
         cur = await db.execute("SELECT COALESCE(kind, 'group'), COUNT(*) FROM groups GROUP BY 1")
