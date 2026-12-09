@@ -44,14 +44,11 @@ def keys_menu(keys):
 
 
 def proxies_menu(proxies):
-    """Check all on top; one remove button per WORKING proxy; Add proxy right above Back."""
-    rows = [[b("🔎 Check all", "own:p:check", style="primary")]]
+    rows = [[b("➕ Add proxy", "own:p:add", style="success"), b("🔎 Check all", "own:p:check", style="primary")]]
     for row in proxies:
-        if row[2] == 0:  # only proxies whose last check passed
-            rows.append([b(f"🗑 Remove #{row[0]}", f"own:p:rm:{row[0]}", style="danger")])
+        rows.append([b(f"🗑 Remove #{row[0]}", f"own:p:rm:{row[0]}", style="danger")])
     if proxies:
         rows.append([b("🗑 Remove all", "own:p:all", style="danger")])
-    rows.append([b("➕ Add proxy", "own:p:add", style="success")])
     rows.append([BACK])
     return rows
 
@@ -103,9 +100,8 @@ def cancel_menu(page: str = ""):
     return [[b("✖️ Cancel", f"own:cancel:{page}" if page else "own:cancel", style="danger")]]
 
 
-def confirm_broadcast(users: int, groups: int = 0):
-    return [[b(f"✅ Send to {users} users + {groups} groups", "own:bc:send", style="success")],
-            [b("✖️ Cancel", "own:cancel", style="danger")]]
+def confirm_broadcast(count: int):
+    return [[b(f"✅ Send to {count} users", "own:bc:send", style="success"), b("✖️ Cancel", "own:cancel", style="danger")]]
 
 
 def helpers_menu(helpers, can_add: bool):
