@@ -7,6 +7,7 @@ from pyrogram.enums import MessageEntityType
 
 import config
 from database import credentials as cred
+from database import groups as groups_db
 from database import subscriptions as subs_db
 from database import users as users_db
 from keyboards import owner as kb
@@ -38,7 +39,7 @@ PROMPTS = {
                    "(e.g. <code>+1 555 123 4567</code>). The login goes through this account's own proxy.",
     "saavnproxy": "🎼 <b>JioSaavn proxy</b>\nSend a proxy (socks5, socks4 or http):\n<code>host:port</code>\n<code>host:port:user:pass</code>\n"
                   "<code>socks5://user:pass@host:port</code>\nIt is health-checked first. Only used for JioSaavn, never for YouTube.",
-    "broadcast": "📣 <b>Broadcast</b>\nSend the message to send to every user who started the bot (plain text).",
+    "broadcast": "📣 <b>Broadcast</b>\nSend the message to send to every user who started the bot and every group the bot is in (plain text).",
 }
 
 
@@ -265,10 +266,19 @@ async def _answer(q, coro, text: str | None = None):
     await q.answer(text)
 
 
+async def broadcast_targets() -> tuple[list[int], list[int]]:
+    """(user ids, group ids) — everyone who started the bot, and every group it is in."""
+    users = await users_db.all_user_ids()
+    groups = [g for g in await groups_db.all_group_ids() if g not in set(users)]
+    return users, groups
+
+
 async def _broadcast(text: str) -> tuple[int, int]:
+    """Send to every user and every group. Returns (sent, failed)."""
+    users, groups = await broadcast_targets()
     sent = failed = 0
-    for user_id in await users_db.all_user_ids():
-        if await ui.send(user_id, esc(text), sticky=True):
+    for chat_id in users + groups:
+        if await ui.send(chat_id, esc(text), sticky=True):
             sent += 1
         else:
             failed += 1
@@ -423,8 +433,8 @@ async def pending_input(client, message):
                 PENDING[uid] = state
                 return await ui.send(chat, "Send the text to broadcast.", kb.cancel_menu(PARENT.get(action, "")))
             _BROADCAST[uid] = text
-            count = len(await users_db.all_user_ids())
-            return await ui.send(chat, f"📣 <b>Preview</b>\n\n{esc(text)}", kb.confirm_broadcast(count), sticky=True)
+            users, groups = await broadcast_targets()
+            return await ui.send(chat, f"📣 <b>Preview</b>\n\n{esc(text)}", kb.confirm_broadcast(len(users), len(groups)), sticky=True)
     except Exception:
         log.exception("panel input failed (%s)", action)
         await ui.send(chat, "⚠️ That failed — see the bot log.", kb.cancel_menu(PARENT.get(action, "")))
