@@ -96,6 +96,7 @@ async def main():
     _v = await _cred.get_kv("vplay_enabled")
     if _v is not None:
         config.ENABLE_VPLAY = _v == "1"
+    config.MAINTENANCE = (await _cred.get_kv("maintenance")) == "1"
     _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
     if _sf is not None:
         config.SAAVN_FIRST = _sf == "1"
