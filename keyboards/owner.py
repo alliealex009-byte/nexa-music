@@ -14,7 +14,7 @@ BACK_HELPERS = back("helpers")
 BACK_COOKIES = back("cookies")
 
 
-def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
+def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, maintenance: bool = False):
     return [
         [b("📊 Stats", "own:stats", style="primary"), b("🎧 Active VCs", "own:av", style="primary")],
         [b("🔑 API Keys", "own:keys", style="success"), b("🧦 Proxies", "own:proxies", style="success")],
@@ -29,6 +29,7 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False):
            style="success" if saavn_first else "danger")],
         [b("🎼 JioSaavn proxy", "own:sp", style="primary"), b("🔎 Run diagnostics", "own:diag", style="primary")],
         [b("🔗 Group links", "own:links", style="primary")],
+        [b(f"🛠 Maintenance mode: {'ON' if maintenance else 'OFF'}", "own:maint", style="danger" if maintenance else "success")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
 
@@ -44,11 +45,14 @@ def keys_menu(keys):
 
 
 def proxies_menu(proxies):
-    rows = [[b("➕ Add proxy", "own:p:add", style="success"), b("🔎 Check all", "own:p:check", style="primary")]]
+    """Check all on top; one remove button per WORKING proxy; Add proxy right above Back."""
+    rows = [[b("🔎 Check all", "own:p:check", style="primary")]]
     for row in proxies:
-        rows.append([b(f"🗑 Remove #{row[0]}", f"own:p:rm:{row[0]}", style="danger")])
+        if row[2] == 0:  # only proxies whose last check passed
+            rows.append([b(f"🗑 Remove #{row[0]}", f"own:p:rm:{row[0]}", style="danger")])
     if proxies:
         rows.append([b("🗑 Remove all", "own:p:all", style="danger")])
+    rows.append([b("➕ Add proxy", "own:p:add", style="success")])
     rows.append([BACK])
     return rows
 
@@ -100,8 +104,9 @@ def cancel_menu(page: str = ""):
     return [[b("✖️ Cancel", f"own:cancel:{page}" if page else "own:cancel", style="danger")]]
 
 
-def confirm_broadcast(count: int):
-    return [[b(f"✅ Send to {count} users", "own:bc:send", style="success"), b("✖️ Cancel", "own:cancel", style="danger")]]
+def confirm_broadcast(users: int, groups: int = 0):
+    return [[b(f"✅ Send to {users} users + {groups} groups", "own:bc:send", style="success")],
+            [b("✖️ Cancel", "own:cancel", style="danger")]]
 
 
 def helpers_menu(helpers, can_add: bool):
