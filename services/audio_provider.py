@@ -262,10 +262,22 @@ def _title_match(wanted: str, found: str, close_length: bool = False) -> bool:
     return contain >= 0.75 or ratio >= 0.8
 
 
+_VERSION_WORDS = re.compile(
+    r"\b(remix(?:es|ed)?|rmx|dj|mix|mashup|lo-?fi|slowed|reverb|sped[ -]?up|speed[ -]?up|bass[ -]?boosted|8d|club|"
+    r"dance|dholki|jhankar|trap|edm|bootleg|flip|hardstyle|tapori|house)\b", re.I)
+
+
+def _is_altered(title: str) -> bool:
+    """Remix / DJ / mix / lofi / slowed-style version?"""
+    return bool(_VERSION_WORDS.search(title or ""))
+
+
 def _pick_saavn(track: Track, found: list) -> "Track | None":
     for f in found:
         if not f.stream_url:
             continue
+        if _is_altered(f.title) and not _is_altered(track.title):
+            continue  # they asked for the normal song: never swap in a remix / DJ / mix version
         gap = abs(f.duration - track.duration) if track.duration and f.duration else None
         if gap is not None and gap > 20:
             continue

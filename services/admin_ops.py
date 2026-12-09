@@ -56,12 +56,17 @@ async def proxies_overview() -> str:
     rows = await cred.list_proxies()
     if not rows:
         return "🧦 <b>Proxies</b>\nNone added — downloads use the server's own connection."
+    working = [r for r in rows if r[2] == 0]
+    failing = len(rows) - len(working)
     lines = []
-    for pid, url, fails, ms, _ in rows:
-        state = f"✅ {ms} ms" if fails == 0 and ms else f"⚠️ {fails} failed check(s)"
-        lines.append(f"#{pid} <code>{esc(proxy_manager.mask(url))}</code> — {state}")
-    return ("🧦 <b>Proxies</b>\n" + "\n".join(lines)
-            + f"\n\nChecked every {config.PROXY_CHECK_INTERVAL}s; removed after {config.PROXY_MAX_FAILS} failed checks.")
+    for pid, url, fails, ms, _ in working:
+        lines.append(f"#{pid} <code>{esc(proxy_manager.mask(url))}</code> — ✅ {ms} ms" if ms else
+                     f"#{pid} <code>{esc(proxy_manager.mask(url))}</code> — ✅ working")
+    head = f"🧦 <b>Proxies</b> — {len(working)} working"
+    if failing:
+        head += f" · {failing} failing (hidden, removed after {config.PROXY_MAX_FAILS} failed checks)"
+    return (head + "\n" + ("\n".join(lines) if lines else "<i>No working proxy right now.</i>")
+            + f"\n\nChecked every {config.PROXY_CHECK_INTERVAL}s.")
 
 
 async def add_proxies(text: str) -> list[str]:
