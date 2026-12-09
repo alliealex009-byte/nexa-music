@@ -252,6 +252,12 @@ async def broadcast_cmd(client, message):
     text = _args(message)
     if not text:
         return await ui.reply(message, "Usage: <code>/broadcast text</code>")
-    from handlers.panel import _broadcast
-    sent, failed = await _broadcast(text)
+    sent = failed = 0
+    for uid in await users_db.all_user_ids():
+        try:
+            await client.send_message(uid, text)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
     await ui.reply(message, f"📣 Done. Sent: {sent}, failed: {failed}")
