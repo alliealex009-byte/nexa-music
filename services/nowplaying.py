@@ -138,6 +138,10 @@ def controls(chat_id: int, settings: dict, more: bool = False, track: Track | No
 
 
 # ------------------------------------------------------------------ lifecycle
+async def _none():
+    return None
+
+
 async def post(chat_id: int, track: Track, settings: dict | None = None) -> int | None:
     """Send a fresh card (replacing the old one) and start its live updates. Never raises: if anything in the
     fancy path breaks, a plain text card is sent instead so the user always sees what is playing."""
@@ -155,13 +159,13 @@ async def post(chat_id: int, track: Track, settings: dict | None = None) -> int 
 
 async def _post_card(chat_id: int, track: Track, settings: dict | None = None) -> int | None:
     settings = settings or await groups_db.get_settings(chat_id)
-    await stop_live(chat_id, delete=True)
     text = caption(chat_id, track, settings, lang=settings.get("language", "en"))
     rows = controls(chat_id, settings, track=track)
     photo = thumbnail_for(track)
     mid, has_photo = None, bool(photo)
-    cover = await cardimg.fetch(photo) if photo else None
-    fallback = await cardimg.fetch(config.WELCOME_IMAGE)
+    # the old card's delete and the picture download run together instead of one after the other
+    _, cover = await asyncio.gather(stop_live(chat_id, delete=True), cardimg.fetch(photo) if photo else _none())
+    fallback = await cardimg.fetch(config.WELCOME_IMAGE) if not cover else None  # only needed without a cover
     img = await cardimg.render(cardimg.render_player, cover, track.title,
                                f"Requested by {track.requested_name or '—'}", track.duration,
                                fallback=fallback) if cover or not photo else None

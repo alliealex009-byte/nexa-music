@@ -140,12 +140,39 @@ async def _from_url(url: str, limit: int) -> list[Track]:
     )]
 
 
+SHORT_SECONDS = 90  # a normal request never plays a Short / reel; those only play from a direct link
+
+
+def rerank(query: str, tracks: list[Track]) -> list[Track]:
+    """Best result for a typed request: not a Short, not hashtag spam, not a remix unless asked, official copies first.
+    The search engine's own order still counts, so a good top result stays on top."""
+    from utils.versions import is_altered
+    asked_altered = is_altered(query)
+
+    def score(item):
+        i, t = item
+        title = (t.title or "")
+        low = title.lower()
+        sc = -0.5 * i
+        if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
+            sc -= 10
+        if title.count("#") >= 2:
+            sc -= 3
+        if is_altered(title) and not asked_altered:
+            sc -= 4
+        if any(w in low for w in ("official", "- topic", "(audio)", "full audio", "audio song")):
+            sc += 1.5
+        return sc
+
+    return [t for _, t in sorted(enumerate(tracks), key=lambda it: -score(it))]
+
+
 async def resolve_many(query: str, limit: int = 1) -> list[Track]:
     """Text or link -> tracks. Collections (playlists/albums) return up to `limit` tracks."""
     query = query.strip()
     if URL_RE.match(query):
         return await _from_url(query, max(limit, 1))
-    found = await search(query, 1)
+    found = rerank(query, await search(query, 6))
     return found[:1]
 
 
@@ -159,7 +186,7 @@ async def materialize(track: Track) -> Track | None:
     if track.source != "query":
         return track
     query = track.url.removeprefix("search:")
-    found = await search(query, 1)
+    found = rerank(query, await search(query, 6))
     if not found:
         return None
     real = found[0]

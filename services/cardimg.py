@@ -10,6 +10,8 @@ import time
 
 import aiohttp
 
+import config
+
 log = logging.getLogger("cardimg")
 
 try:
@@ -414,8 +416,11 @@ def _clock(sec: int) -> str:
 
 
 def _jpeg(img) -> bytes:
+    img = img.convert("RGB")
+    if config.CARD_WIDTH and img.width > config.CARD_WIDTH:  # smaller file = opens faster when people tap the card
+        img = img.resize((config.CARD_WIDTH, round(img.height * config.CARD_WIDTH / img.width)), Image.LANCZOS)
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, "JPEG", quality=88)
+    img.save(buf, "JPEG", quality=config.CARD_QUALITY)
     return buf.getvalue()
 
 
