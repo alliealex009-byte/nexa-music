@@ -19,7 +19,7 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, main
         [b("📊 Stats", "own:stats", style="primary"), b("🎧 Active VCs", "own:av", style="primary")],
         [b("🔑 API Keys", "own:keys", style="success"), b("🧦 Proxies", "own:proxies", style="success")],
         [b("🍪 Cookies", "own:cookies", style="success"), b("✨ Premium Emoji", "own:emoji", style="primary")],
-        [b("💎 Premium Users", "own:premium", style="primary"), b("📣 Broadcast", "own:bc:start", style="primary")],
+        [b("💎 Premium Users", "own:premium", style="primary"), b("📣 Broadcast", "own:bc", style="primary")],
         [b(f"📝 Logger: {'ON' if logger_on else 'OFF'}", "own:logger", style="success" if logger_on else "danger"),
          b("🧹 Clear cache", "own:clear")],
         [b("🤖 Helpers", "own:helpers", style="success"), b("💾 Backup", "own:backup", style="success")],
@@ -104,9 +104,20 @@ def cancel_menu(page: str = ""):
     return [[b("✖️ Cancel", f"own:cancel:{page}" if page else "own:cancel", style="danger")]]
 
 
-def confirm_broadcast(users: int, groups: int = 0):
-    return [[b(f"✅ Send to {users} users + {groups} groups", "own:bc:send", style="success")],
-            [b("✖️ Cancel", "own:cancel", style="danger")]]
+def broadcast_menu(users: int, groups: int):
+    """Sub-menu: pick who the broadcast is for, then send the message."""
+    return [[b(f"👤 DM broadcast ({users})", "own:bc:pick:dm", style="primary")],
+            [b(f"👥 Group broadcast ({groups})", "own:bc:pick:groups", style="primary")],
+            [b(f"📣 Both ({users + groups})", "own:bc:pick:both", style="success")],
+            [BACK]]
+
+
+def confirm_broadcast(target: str, users: int, groups: int):
+    label = {"dm": f"👤 Send to {users} DMs", "groups": f"👥 Send to {groups} groups",
+             "both": f"📣 Send to {users} DMs + {groups} groups"}[target]
+    return [[b(label, f"own:bc:go:{target}", style="success")],
+            [b("✖️ Cancel", "own:cancel:bc", style="danger")]]
+
 
 
 def helpers_menu(helpers, can_add: bool):
