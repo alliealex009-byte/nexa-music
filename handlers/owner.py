@@ -250,8 +250,17 @@ async def revoke_cmd(client, message):
 @owner_cmd
 async def broadcast_cmd(client, message):
     text = _args(message)
-    if not text:
-        return await ui.reply(message, "Usage: <code>/broadcast text</code>")
-    from handlers.panel import _broadcast
-    sent, failed = await _broadcast(text)
-    await ui.reply(message, f"📣 Done. Sent: {sent}, failed: {failed}")
+    target = "both"
+    first = text.split(None, 1)
+    if first and first[0].lower() in ("dm", "dms", "groups", "group", "both", "all"):
+        target = {"dms": "dm", "group": "groups", "all": "both"}.get(first[0].lower(), first[0].lower())
+        text = first[1] if len(first) > 1 else ""
+    reply = message.reply_to_message
+    if not text and not reply:
+        return await ui.reply(message, "Usage: <code>/broadcast [dm|groups|both] text</code>\n"
+                                       "Reply to any message with <code>/broadcast</code> to send it exactly as it is "
+                                       "(quotes, formatting, media). Without dm/groups it goes to both. Or use /owner → 📣 Broadcast.")
+    from handlers.panel import _broadcast, broadcast_report
+    item = {"text": text, "chat": reply.chat.id, "mid": reply.id} if reply else {"text": text}
+    res = await _broadcast(item, target)
+    await ui.reply(message, broadcast_report(res, target))

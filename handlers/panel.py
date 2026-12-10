@@ -12,14 +12,14 @@ from database import subscriptions as subs_db
 from database import users as users_db
 from keyboards import owner as kb
 from services import admin_ops as ops
-from services import cookie_manager, helpers, logchat, mongo_backup, player, proxy_manager, ui
+from services import botapi, cookie_manager, helpers, logchat, mongo_backup, player, proxy_manager, ui
 from utils.guards import owner_cmd
 from utils.text import esc
 
 log = logging.getLogger("panel")
 
 PENDING: dict[int, dict] = {}       # owner id -> what the next message should be used for
-_BROADCAST: dict[int, str] = {}     # owner id -> text waiting for confirmation
+_BROADCAST: dict[int, dict] = {}     # owner id -> text waiting for confirmation
 
 PROMPTS = {
     "addkey": "🔑 <b>Add API key</b>\nSend your YouTube Data API key (you can send several, one per line). "
@@ -39,7 +39,7 @@ PROMPTS = {
                    "(e.g. <code>+1 555 123 4567</code>). The login goes through this account's own proxy.",
     "saavnproxy": "🎼 <b>JioSaavn proxy</b>\nSend a proxy (socks5, socks4 or http):\n<code>host:port</code>\n<code>host:port:user:pass</code>\n"
                   "<code>socks5://user:pass@host:port</code>\nIt is health-checked first. Only used for JioSaavn, never for YouTube.",
-    "broadcast": "📣 <b>Broadcast</b>\nSend the message to send to every user who started the bot and every group the bot is in (plain text).",
+    "broadcast": "📣 <b>{label}</b>\nSend the message now — I copy it exactly (quotes, formatting, premium emoji, photos, videos).",
 }
 
 
@@ -66,6 +66,10 @@ async def render(page: str) -> tuple[str, list]:
                     "(Only public hosts such as saavn.dev go through it.)")
         return (f"🎼 <b>JioSaavn proxy</b>\nCurrent: {state}\nUsed only for JioSaavn searches, not for YouTube.{note}",
                 kb.saavn_proxy_menu(bool(cur)))
+    if page == "bc":
+        users, groups = await broadcast_targets()
+        return ("📣 <b>Broadcast</b>\nWho should get it?\n"
+                f"👤 <b>{len(users)}</b> people who started the bot · 👥 <b>{len(groups)}</b> groups"), kb.broadcast_menu(len(users), len(groups))
     if page == "premium":
         return "💎 <b>Premium users</b>\nGrant or revoke premium (more playlists).", kb.premium_menu()
     return (
@@ -88,7 +92,7 @@ def ops_public(base: str) -> bool:
 
 
 PARENT = {"saavnproxy": "sp", "addkey": "keys", "addproxy": "proxies", "cookie": "cookies", "cookie_site": "cookies", "emoji": "emoji",
-          "grant": "premium", "revoke": "premium", "addhelper": "helpers", "helperphone": "helpers"}
+          "grant": "premium", "revoke": "premium", "broadcast": "bc", "addhelper": "helpers", "helperphone": "helpers"}
 
 
 async def _prompt(q, action: str, **extra):
@@ -152,6 +156,10 @@ async def own_cb(client, q):
     if area in ("keys", "proxies", "cookies", "emoji", "premium", "helpers", "backup"):
         PENDING.pop(uid, None)
         return await _answer(q, page(area))
+    if area == "bc" and not act:
+        PENDING.pop(uid, None)
+        _BROADCAST.pop(uid, None)
+        return await _answer(q, page("bc"))
     if area == "cancel":
         PENDING.pop(uid, None)
         await helpers.login_cancel(uid)
@@ -253,15 +261,19 @@ async def own_cb(client, q):
     elif area == "pr":
         return await _answer(q, _prompt(q, "grant" if act == "grant" else "revoke"))
     elif area == "bc":
-        if act == "start":
-            return await _answer(q, _prompt(q, "broadcast"))
-        if act == "send":
-            text = _BROADCAST.pop(uid, None)
-            if not text:
+        if act == "pick":  # own:bc:pick:<target>
+            target = parts[3] if len(parts) > 3 and parts[3] in ("dm", "groups", "both") else "both"
+            label = {"dm": "DM broadcast", "groups": "Group broadcast", "both": "Broadcast to DMs and groups"}[target]
+            return await _answer(q, _prompt(q, "broadcast", target=target, label=label))
+        if act == "go":  # own:bc:go:<target>
+            target = parts[3] if len(parts) > 3 else "both"
+            item = _BROADCAST.pop(uid, None)
+            if not item or target not in ("dm", "groups", "both"):
                 return await q.answer("Nothing to send.", show_alert=True)
             await q.answer("Sending…")
-            sent, failed = await _broadcast(text)
-            return await ui.edit_cb(q, f"📣 Done. Sent: {sent}, failed: {failed}", [[kb.BACK]])
+            await ui.edit_cb(q, "📣 Sending… this can take a minute.", [])
+            res = await _broadcast(item, target)
+            return await ui.edit_cb(q, broadcast_report(res, target), [[kb.back("bc")]])
     await q.answer()
 
 
@@ -277,17 +289,46 @@ async def broadcast_targets() -> tuple[list[int], list[int]]:
     return users, groups
 
 
-async def _broadcast(text: str) -> tuple[int, int]:
-    """Send to every user and every group. Returns (sent, failed)."""
+async def _deliver(chat_id: int, item: dict) -> bool:
+    """One recipient. A saved message is copied as it is (formatting, quotes, media); plain text is sent as text."""
+    if item.get("mid"):
+        try:
+            await botapi.call("copyMessage", chat_id=chat_id, from_chat_id=item["chat"], message_id=item["mid"])
+            return True
+        except Exception as e:
+            log.info("broadcast to %s failed: %s", chat_id, e)
+            return False
+    return bool(await ui.send(chat_id, esc(item["text"]), sticky=True))
+
+
+async def _broadcast(item, target: str = "both") -> dict:
+    """Send to DMs, groups or both. `item` is {"text", "chat", "mid"} (or a plain string). Returns per-kind counts."""
+    if isinstance(item, str):
+        item = {"text": item}
     users, groups = await broadcast_targets()
-    sent = failed = 0
-    for chat_id in users + groups:
-        if await ui.send(chat_id, esc(text), sticky=True):
-            sent += 1
-        else:
-            failed += 1
+    plan = []
+    if target in ("dm", "both"):
+        plan += [("dm", c) for c in users]
+    if target in ("groups", "both"):
+        plan += [("grp", c) for c in groups]
+    res = {"dm_sent": 0, "dm_failed": 0, "grp_sent": 0, "grp_failed": 0}
+    for kind, chat_id in plan:
+        ok = await _deliver(chat_id, item)
+        res[f"{kind}_{'sent' if ok else 'failed'}"] += 1
         await asyncio.sleep(0.05)
-    return sent, failed
+    return res
+
+
+def broadcast_report(res: dict, target: str = "both") -> str:
+    lines = ["📣 <b>Broadcast finished</b>"]
+    if target in ("dm", "both"):
+        lines.append(f"👤 DMs: <b>{res['dm_sent']}</b> delivered · {res['dm_failed']} failed")
+    if target in ("groups", "both"):
+        lines.append(f"👥 Groups: <b>{res['grp_sent']}</b> delivered · {res['grp_failed']} failed")
+    lines.append(f"✅ Total delivered: <b>{res['dm_sent'] + res['grp_sent']}</b>")
+    if res["dm_failed"] or res["grp_failed"]:
+        lines.append("<i>Failed = users who blocked the bot or groups it was removed from.</i>")
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ the owner's next message
@@ -436,9 +477,13 @@ async def pending_input(client, message):
             if not text:
                 PENDING[uid] = state
                 return await ui.send(chat, "Send the text to broadcast.", kb.cancel_menu(PARENT.get(action, "")))
-            _BROADCAST[uid] = text
+            # keep the owner's message itself: copying it later keeps quotes, bold, links, premium emoji and media exactly
+            _BROADCAST[uid] = {"text": text, "chat": chat, "mid": message.id}
+            target = state.get("target", "both")
             users, groups = await broadcast_targets()
-            return await ui.send(chat, f"📣 <b>Preview</b>\n\n{esc(text)}", kb.confirm_broadcast(len(users), len(groups)), sticky=True)
+            await ui.send(chat, "📣 <b>Preview</b> — this is exactly what will be sent:", sticky=True)
+            await _deliver(chat, _BROADCAST[uid])
+            return await ui.send(chat, "Ready to send?", kb.confirm_broadcast(target, len(users), len(groups)), sticky=True)
     except Exception:
         log.exception("panel input failed (%s)", action)
         await ui.send(chat, "⚠️ That failed — see the bot log.", kb.cancel_menu(PARENT.get(action, "")))

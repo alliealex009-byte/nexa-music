@@ -282,7 +282,7 @@ async def _send_queued(message, progress, first, pos, extra, ctx):
     if not img:
         cover = await cardimg.fetch(nowplaying.thumbnail_for(first))
         img = await cardimg.render(cardimg.render_queue, cover, first.title, first.requested_name or "—", pos + 1,
-                                   in_line, eta, await cardimg.fetch(config.WELCOME_IMAGE))
+                                   in_line, eta, None if cover else await cardimg.fetch(config.WELCOME_IMAGE))
     mid = await ui.send(chat_id, text, rows, photo_bytes=img) if img else None
     if mid:
         first.queued_mid = mid
@@ -367,8 +367,9 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
     t_search = time.monotonic() - t0
     if not force and queue_manager.current(chat_id) is None and not too_long(tracks[0], _requester(message)[0]):
         # nothing is playing: start fetching the audio now, while the assistant is still joining the voice chat
-        from services import audio_provider
+        from services import audio_provider, cardimg
         asyncio.ensure_future(audio_provider.prefetch(tracks[0]))
+        asyncio.ensure_future(cardimg.fetch(nowplaying.thumbnail_for(tracks[0])))  # cover is ready when the card is drawn
     err = await joining
     if err:
         return await _edit_or_send(message, progress, err_html(err))
