@@ -41,6 +41,8 @@ PROMPTS = {
                   "<code>socks5://user:pass@host:port</code>\nIt is health-checked first. Only used for JioSaavn, never for YouTube.",
     "ytapi_url": "🌐 <b>YouTube API address</b>\nSend the address of your API, e.g. <code>http://yt-api:8080</code> "
                  "(same server) or <code>https://api.yourdomain.com</code>.",
+    "ytapi_admin": "🔐 <b>API admin token</b>\nSend the <code>ADMIN_TOKEN</code> from your docker-compose.yml (yt-api service). I delete your message afterwards.",
+    "ytapi_cookies": "🍪 <b>Cookies for the YouTube API</b>\nSend a Netscape <code>cookies.txt</code> (as a file or pasted text). Use a throw-away Google account, not your main one. I delete your message afterwards.",
     "ytapi_key": "🔑 <b>YouTube API key</b>\nSend the key (it starts with <code>yta_</code>). I delete your message afterwards.",
     "broadcast": "📣 <b>{label}</b>\nSend the message now — I copy it exactly (quotes, formatting, premium emoji, photos, videos).",
 }
@@ -101,7 +103,7 @@ def ops_public(base: str) -> bool:
 
 
 PARENT = {"saavnproxy": "sp", "addkey": "keys", "addproxy": "proxies", "cookie": "cookies", "cookie_site": "cookies", "emoji": "emoji",
-          "grant": "premium", "revoke": "premium", "broadcast": "bc", "ytapi_url": "ytapi", "ytapi_key": "ytapi", "addhelper": "helpers", "helperphone": "helpers"}
+          "grant": "premium", "revoke": "premium", "broadcast": "bc", "ytapi_url": "ytapi", "ytapi_key": "ytapi", "ytapi_admin": "ytapi", "ytapi_cookies": "ytapi", "addhelper": "helpers", "helperphone": "helpers"}
 
 
 async def _prompt(q, action: str, **extra):
@@ -167,8 +169,11 @@ async def own_cb(client, q):
         return await _answer(q, page(area))
     if area == "ya":
         PENDING.pop(uid, None)
-        if act in ("url", "key"):
-            return await _answer(q, _prompt(q, "ytapi_" + act))
+        if act in ("url", "key", "adm", "ck"):
+            return await _answer(q, _prompt(q, {"url": "ytapi_url", "key": "ytapi_key", "adm": "ytapi_admin", "ck": "ytapi_cookies"}[act]))
+        if act == "ckrm":
+            await q.answer("Removing…")
+            return await page("ytapi", [await ytapi.remove_cookies()])
         if act == "test":
             await q.answer("Testing…")
             return await page("ytapi", await ytapi.test())
@@ -412,6 +417,15 @@ async def pending_input(client, message):
             if progress:
                 await ui.delete(chat, progress)
             return await show(chat, "proxies", lines)
+        if action == "ytapi_admin":
+            await _forget(message)
+            config.YTAPI_ADMIN = text.strip()
+            await cred.set_kv("ytapi_admin", config.YTAPI_ADMIN)
+            return await show(chat, "ytapi", ["Admin token saved. Your message was deleted. Now press 🍪 API cookies."])
+        if action == "ytapi_cookies":
+            body = await read_text_or_file(client, message)
+            await _forget(message)
+            return await show(chat, "ytapi", [await ytapi.upload_cookies(body or "")])
         if action in ("ytapi_url", "ytapi_key"):
             await _forget(message)
             value = text.strip()
