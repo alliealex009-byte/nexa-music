@@ -33,6 +33,8 @@ _main_proxy = (proxy_manager.normalize(config.HELPER_PROXIES[0])
                if config.HELPER_PROXIES and config.HELPER_PROXIES[0] != "-" else None)
 # Helper #1 can still come from SESSION_STRING in .env, but it is optional: leave it empty and log accounts in
 # from the bot's private chat instead (/owner -> Helpers -> Add by phone number).
+from utils import device as _device
+
 assistant = None
 calls = None
 if config.SESSION_STRING:
@@ -43,6 +45,7 @@ if config.SESSION_STRING:
         api_hash=config.API_HASH,
         session_string=config.SESSION_STRING,
         in_memory=True,
+        **_device.profile(config.SESSION_STRING[20:70]),
     )
     calls = PyTgCalls(assistant)
 
