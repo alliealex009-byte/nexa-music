@@ -23,6 +23,7 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, main
         [b(f"📝 Logger: {'ON' if logger_on else 'OFF'}", "own:logger", style="success" if logger_on else "danger"),
          b("🧹 Clear cache", "own:clear")],
         [b("🤖 Helpers", "own:helpers", style="success"), b("💾 Backup", "own:backup", style="success")],
+        [b("🌐 YT API", "own:ya", style="primary")],
         [b(f"🎬 Video play (/vplay): {'ON' if vplay_on else 'OFF'}", "own:vplay",
            style="success" if vplay_on else "danger")],
         [b(f"🎼 JioSaavn first: {'ON' if saavn_first else 'OFF'}", "own:saavn",
@@ -57,7 +58,7 @@ def proxies_menu(proxies):
     return rows
 
 
-def cookies_menu(saved):
+def cookies_menu(saved, backup_mode: bool = False):
     rows = [
         [b("▶️ YouTube", "own:c:set:youtube", style="success"), b("🎵 Spotify", "own:c:set:spotify", style="success")],
         [b("🍎 Apple Music", "own:c:set:apple", style="success"), b("🌐 Other site", "own:c:other", style="primary")],
@@ -76,6 +77,8 @@ def cookies_menu(saved):
         rows.append([b(f"🗑 Remove {label}"[:40], f"own:c:rm:{service}"[:64], style="danger")])
     if saved:
         rows.append([b("🗑 Remove all", "own:c:all", style="danger")])
+    if yts:
+        rows.append([b(f"🍪 Cookies as backup: {'ON' if backup_mode else 'OFF'}", "own:c:mode", style="success" if backup_mode else "primary")])
     rows.append([BACK])
     return rows
 
@@ -137,6 +140,14 @@ def helpers_menu(helpers, can_add: bool):
 
 def backup_menu(enabled: bool):
     rows = [[b("💾 Back up now", "own:bk:now", style="success")]] if enabled else []
+    rows.append([BACK])
+    return rows
+
+
+def ytapi_menu(configured: bool):
+    rows = [[b("🔗 Set URL", "own:ya:url", style="success"), b("🔑 Set key", "own:ya:key", style="success")]]
+    if configured:
+        rows.append([b("🔍 Test", "own:ya:test", style="primary"), b("🗑 Remove", "own:ya:rm", style="danger")])
     rows.append([BACK])
     return rows
 
