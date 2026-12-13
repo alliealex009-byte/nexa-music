@@ -12,7 +12,7 @@ from database import subscriptions as subs_db
 from database import users as users_db
 from keyboards import owner as kb
 from services import admin_ops as ops
-from services import botapi, cookie_manager, helpers, logchat, mongo_backup, player, proxy_manager, ui
+from services import botapi, cookie_manager, helpers, logchat, mongo_backup, player, proxy_manager, ui, ytapi
 from utils.guards import owner_cmd
 from utils.text import esc
 
@@ -39,6 +39,9 @@ PROMPTS = {
                    "(e.g. <code>+1 555 123 4567</code>). The login goes through this account's own proxy.",
     "saavnproxy": "🎼 <b>JioSaavn proxy</b>\nSend a proxy (socks5, socks4 or http):\n<code>host:port</code>\n<code>host:port:user:pass</code>\n"
                   "<code>socks5://user:pass@host:port</code>\nIt is health-checked first. Only used for JioSaavn, never for YouTube.",
+    "ytapi_url": "🌐 <b>YouTube API address</b>\nSend the address of your API, e.g. <code>http://yt-api:8080</code> "
+                 "(same server) or <code>https://api.yourdomain.com</code>.",
+    "ytapi_key": "🔑 <b>YouTube API key</b>\nSend the key (it starts with <code>yta_</code>). I delete your message afterwards.",
     "broadcast": "📣 <b>{label}</b>\nSend the message now — I copy it exactly (quotes, formatting, premium emoji, photos, videos).",
 }
 
@@ -50,7 +53,7 @@ async def render(page: str) -> tuple[str, list]:
     if page == "proxies":
         return await ops.proxies_overview(), kb.proxies_menu(await cred.list_proxies())
     if page == "cookies":
-        return await ops.cookies_overview(), kb.cookies_menu(await cred.all_cookies())
+        return await ops.cookies_overview(), kb.cookies_menu(await cred.all_cookies(), config.YT_COOKIES_BACKUP)
     if page == "emoji":
         return ops.emoji_overview(), kb.emoji_menu(ui.emoji_ids())
     if page == "helpers":
@@ -70,6 +73,12 @@ async def render(page: str) -> tuple[str, list]:
         users, groups = await broadcast_targets()
         return ("📣 <b>Broadcast</b>\nWho should get it?\n"
                 f"👤 <b>{len(users)}</b> people who started the bot · 👥 <b>{len(groups)}</b> groups"), kb.broadcast_menu(len(users), len(groups))
+    if page == "ytapi":
+        url = esc(config.YTAPI_URL) if config.YTAPI_URL else "—"
+        key = ("<code>" + esc(config.YTAPI_KEY[:8]) + "…</code>") if config.YTAPI_KEY else "—"
+        return (f"🌐 <b>Our YouTube API</b>\nAddress: <code>{url}</code>\nKey: {key}\nStatus: {ytapi.status_line()}\n\n"
+                "When set, every YouTube song is asked from it first. If it is down or refuses, the built-in yt-dlp "
+                "takes over automatically."), kb.ytapi_menu(ytapi.configured())
     if page == "premium":
         return "💎 <b>Premium users</b>\nGrant or revoke premium (more playlists).", kb.premium_menu()
     return (
@@ -92,7 +101,7 @@ def ops_public(base: str) -> bool:
 
 
 PARENT = {"saavnproxy": "sp", "addkey": "keys", "addproxy": "proxies", "cookie": "cookies", "cookie_site": "cookies", "emoji": "emoji",
-          "grant": "premium", "revoke": "premium", "broadcast": "bc", "addhelper": "helpers", "helperphone": "helpers"}
+          "grant": "premium", "revoke": "premium", "broadcast": "bc", "ytapi_url": "ytapi", "ytapi_key": "ytapi", "addhelper": "helpers", "helperphone": "helpers"}
 
 
 async def _prompt(q, action: str, **extra):
@@ -156,6 +165,19 @@ async def own_cb(client, q):
     if area in ("keys", "proxies", "cookies", "emoji", "premium", "helpers", "backup"):
         PENDING.pop(uid, None)
         return await _answer(q, page(area))
+    if area == "ya":
+        PENDING.pop(uid, None)
+        if act in ("url", "key"):
+            return await _answer(q, _prompt(q, "ytapi_" + act))
+        if act == "test":
+            await q.answer("Testing…")
+            return await page("ytapi", await ytapi.test())
+        if act == "rm":
+            config.YTAPI_URL = config.YTAPI_KEY = ""
+            await cred.set_kv("ytapi_url", "")
+            await cred.set_kv("ytapi_key", "")
+            return await _answer(q, page("ytapi"), "Removed")
+        return await _answer(q, page("ytapi"))
     if area == "bc" and not act:
         PENDING.pop(uid, None)
         _BROADCAST.pop(uid, None)
@@ -237,6 +259,10 @@ async def own_cb(client, q):
             return await _answer(q, _prompt(q, "cookie", service=arg))
         if act == "set" and (arg in ("spotify", "apple") or cookie_manager.is_youtube(arg)):
             return await _answer(q, _prompt(q, "cookie", service=arg))
+        if act == "mode":
+            config.YT_COOKIES_BACKUP = not config.YT_COOKIES_BACKUP
+            await cred.set_kv("yt_cookies_backup", "1" if config.YT_COOKIES_BACKUP else "0")
+            return await _answer(q, page("cookies"), "Cookies are now the backup" if config.YT_COOKIES_BACKUP else "Cookies are used first")
         if act == "other":
             return await _answer(q, _prompt(q, "cookie_site"))
         if act == "test" and arg == "spotify":
@@ -386,6 +412,20 @@ async def pending_input(client, message):
             if progress:
                 await ui.delete(chat, progress)
             return await show(chat, "proxies", lines)
+        if action in ("ytapi_url", "ytapi_key"):
+            await _forget(message)
+            value = text.strip()
+            if action == "ytapi_url":
+                if not value.startswith(("http://", "https://")):
+                    PENDING[uid] = state
+                    return await ui.send(chat, "❌ The address must start with http:// or https://", kb.cancel_menu("ytapi"))
+                value = value.rstrip("/")
+                config.YTAPI_URL = value
+                await cred.set_kv("ytapi_url", value)
+            else:
+                config.YTAPI_KEY = value
+                await cred.set_kv("ytapi_key", value)
+            return await show(chat, "ytapi", ["Saved. Your message was deleted. Press 🔍 Test to check it."])
         if action == "saavnproxy":
             await _forget(message)
             try:
