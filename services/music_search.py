@@ -8,7 +8,7 @@ from dataclasses import replace
 import yt_dlp
 
 import config
-from services import link_resolver, saavn, youtube_api, ytdlp_util
+from services import link_resolver, saavn, youtube_api, ytapi, ytdlp_util
 from services.models import Track
 from utils.text import fmt_duration  # noqa: F401  (re-exported for handlers)
 
@@ -65,6 +65,13 @@ async def _search_uncached(query: str, limit: int = 5) -> list[Track]:
         api = None
     if api:
         return api
+    if ytapi.usable():
+        try:
+            own = await asyncio.wait_for(ytapi.search(query, limit), 18)
+            if own:
+                return own
+        except Exception:  # noqa: BLE001
+            pass
     try:
         info, _ = await asyncio.wait_for(ytdlp_util.run(_ytsearch_work(query, limit)), 20)
         tracks = [t for t in (_entry_to_track(e) for e in (info.get("entries") or [])) if t]

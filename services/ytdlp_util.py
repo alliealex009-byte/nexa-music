@@ -109,18 +109,36 @@ async def _attempt(work, jar, use_proxy):
     raise last  # type: ignore[misc]
 
 
+NOCOOKIE_REST = 1800
+_nocookie_until = 0.0  # while in the future, cookie-free tries are skipped (YouTube just refused one)
+
+
+def nocookie_resting() -> bool:
+    return time.time() < _nocookie_until
+
+
 async def run(work, use_proxy: bool = True):
     """work(opts) -> result (sync, runs in a thread). Tries up to 2 proxies, then a direct connection.
 
     With several YouTube accounts saved they take turns; an account that gets "sign in / not a bot"
-    rests for 30 minutes and the next one is tried. Returns (result, proxy_id_used | None).
+    rests for 30 minutes and the next one is tried. A last attempt WITHOUT cookies always follows, so expired
+    cookies never stop a song that YouTube would give out anyway. With "cookies as backup" (owner panel) the
+    cookie-free try goes FIRST and the cookies are used only when YouTube refuses it (then cookie-free rests 30 min).
+    Returns (result, proxy_id_used | None).
     """
+    global _nocookie_until
     from services import audio_provider
 
-    accounts: list[str | None] = cookie_manager.rotation(await cookie_manager.youtube_services()) or [None]
+    saved = cookie_manager.rotation(await cookie_manager.youtube_services())
+    if not saved:
+        accounts: list[str | None] = [None]
+    elif config.YT_COOKIES_BACKUP and not nocookie_resting():
+        accounts = [None] + saved
+    else:
+        accounts = saved + [None]
     last: Exception | None = None
     for account in accounts:
-        jar = await cookie_manager.make_jar(account)
+        jar = await cookie_manager.make_jar(account) if account else None
         try:
             result = await _attempt(work, jar, use_proxy)
             if account:
@@ -128,11 +146,17 @@ async def run(work, use_proxy: bool = True):
             return result
         except Exception as e:
             last = e
-            if account and audio_provider.classify(e) == "blocked":
+            blocked = audio_provider.classify(e) == "blocked"
+            if account and blocked:
                 log.warning("YouTube account %s blocked, trying the next", cookie_manager.yt_label(account))
                 cookie_manager.mark_blocked(account)
                 continue
+            if account is None and saved and blocked and len(accounts) > 1:
+                _nocookie_until = time.time() + NOCOOKIE_REST
+                log.info("YouTube refused a cookie-free request; using cookies (cookie-free rests %s min)", NOCOOKIE_REST // 60)
+                continue
             raise
         finally:
-            cookie_manager.cleanup(jar)
+            if jar:
+                cookie_manager.cleanup(jar)
     raise last  # type: ignore[misc]

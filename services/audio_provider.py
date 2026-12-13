@@ -9,7 +9,7 @@ import time
 import yt_dlp
 
 import config
-from services import music_search, proxy_manager, saavn, ytdlp_util
+from services import music_search, proxy_manager, saavn, ytapi, ytdlp_util
 from services.models import Track
 
 log = logging.getLogger("audio")
@@ -199,6 +199,17 @@ async def _youtube_source(track: Track, retry: bool = False) -> str | None:
     if hit:
         log.info("cache hit: %s (%.1f MB)", os.path.basename(hit), os.path.getsize(hit) / 1048576)
         return hit
+    if not track.video and ytapi.usable():
+        vid = music_search.youtube_id(track.url)
+        if vid:
+            t0 = time.time()
+            try:
+                src = await ytapi.prepare(vid)
+                log.info("timing: own YouTube API ready in %.1fs", time.time() - t0)
+                track.via = "YouTube API"
+                return src
+            except Exception as e:  # noqa: BLE001  (never let the API stop the music: fall through to yt-dlp)
+                log.info("own YouTube API failed (%s); using yt-dlp", str(e)[:120])
     use_proxy = ytdlp_util.proxy_mode_active() and bool(await proxy_manager.pick())
     try:
         t0 = time.time()

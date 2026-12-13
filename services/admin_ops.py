@@ -112,7 +112,9 @@ async def cookies_overview() -> str:
         if cookie_manager.is_youtube(service):
             service = cookie_manager.yt_label(service)
         lines.append(f"• <b>{esc(service)}</b> — {count} cookies, {esc(', '.join(domains[:3]))} (updated {esc(updated[:10])})")
-    return "🍪 <b>Cookies</b>\n" + "\n".join(lines)
+    mode = ("tries <b>without cookies first</b>; cookies are the backup" if config.YT_COOKIES_BACKUP
+            else "uses cookies first, then tries once without")
+    return "🍪 <b>Cookies</b>\n" + "\n".join(lines) + f"\n\nYouTube {mode}."
 
 
 async def verify_all_youtube() -> str:
