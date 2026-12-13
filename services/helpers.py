@@ -200,10 +200,15 @@ async def check_all() -> str:
 
     async def one(h):
         t0 = time.monotonic()
-        try:
-            me = await asyncio.wait_for(h.client.get_me(), 12)
-        except Exception as e:
-            return f"❌ <b>#{h.index}</b> not reachable ({type(e).__name__})"
+        me = err = None
+        for _ in range(2):  # one retry: a single slow answer is not a dead account
+            try:
+                me = await asyncio.wait_for(h.client.get_me(), 15)
+                break
+            except Exception as e:
+                err = e
+        if me is None:
+            return f"❌ <b>#{h.index}</b> not reachable ({type(err).__name__}) — connection problem, not the account's fault if the others work"
         ms = int((time.monotonic() - t0) * 1000)
         notes = []
         if getattr(me, "is_restricted", False) or getattr(me, "is_scam", False) or getattr(me, "is_fake", False):
@@ -220,9 +225,9 @@ async def check_all() -> str:
         if time.time() < h.frozen_until:
             notes.append("🧊 treated as frozen (a voice-chat join was refused)")
         icon = "✅" if not notes else "⚠️"
-        who = f"@{me.username}" if me.username else str(me.id)
+        who = f'<a href="tg://user?id={me.id}">{"@" + me.username if me.username else me.id}</a>'
         extra = "".join(f"\n   {n}" for n in notes)
-        return f"{icon} <b>#{h.index}</b> <code>{who}</code> · {ms} ms · {player._load(h)} group(s){extra}"
+        return f"{icon} <b>#{h.index}</b> {who} · {ms} ms · {player._load(h)} group(s){extra}"
 
     lines = await asyncio.gather(*[one(h) for h in hs])
     return "🔎 <b>Helper check</b>\n" + "\n".join(lines)
@@ -233,6 +238,8 @@ def overview() -> str:
     lines = [f"🤖 <b>Helper accounts</b> ({len(hs)}/{config.MAX_HELPERS})"]
     for h in hs:
         who = f"@{h.username}" if h.username else (str(h.id) if h.id else "?")
+        if h.id:
+            who = f'<a href="tg://user?id={h.id}">{who}</a>'
         busy = player._load(h)
         via = "🧊 FROZEN" if time.time() < h.frozen_until else "🧦 proxy" if h.proxy else "⚠️ no proxy"
         lines.append(f"{h.index}. <b>{h.name or expected_name(h.index)}</b> · <code>{who}</code> · {busy} group(s) · {via}"

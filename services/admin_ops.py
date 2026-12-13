@@ -10,7 +10,7 @@ from database import credentials as cred
 from database import groups as groups_db
 from database import users as users_db
 from services import (audio_provider, cookie_manager, player, proxy_manager, queue_manager, saavn, sysinfo, ui,
-                      vc_monitor, youtube_api, ytdlp_util)
+                      vc_monitor, youtube_api, ytapi, ytdlp_util)
 from utils.text import esc
 
 KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{30,}")
@@ -323,16 +323,39 @@ async def _bounded(coro, seconds: int, what: str) -> list[str]:
         return [f"⚠️ {what}: {esc(type(e).__name__)}"]
 
 
-async def _diag_helper(helper) -> list[str]:
+async def _frozen_probe(helper) -> bool:
+    """Telegram tells a frozen account through freeze_since_date in its config."""
     try:
-        me = await asyncio.wait_for(player.assistant_info(helper), 8)
-        flag = "" if getattr(helper, "healthy", True) else " (reconnecting…)"
-        if time.time() < getattr(helper, "frozen_until", 0):
-            flag += " 🧊 FROZEN by Telegram"
-        return [f"✅ Helper #{helper.index}: @{esc(me.username or str(me.id))}{flag}"]
-    except Exception as e:
-        return [f"❌ Helper #{helper.index} not reachable ({esc(type(e).__name__)}) — its connection is down; "
+        from pyrogram import raw
+
+        cfg = await asyncio.wait_for(helper.client.invoke(raw.functions.help.GetConfig()), 10)
+        if getattr(cfg, "freeze_since_date", None):
+            player.mark_frozen(helper)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _diag_helper(helper) -> list[str]:
+    me = None
+    for _ in range(2):  # one retry: a single slow answer is not a dead connection
+        try:
+            me = await asyncio.wait_for(player.assistant_info(helper), 12)
+            break
+        except Exception as e:
+            err = e
+    if me is None:
+        return [f"❌ Helper #{helper.index} not reachable ({esc(type(err).__name__)}) — its connection is down; "
                 "the bot is reconnecting it and plays through other helpers meanwhile"]
+    flag = "" if getattr(helper, "healthy", True) else " (reconnecting…)"
+    if await _frozen_probe(helper) or time.time() < getattr(helper, "frozen_until", 0):
+        flag += " 🧊 FROZEN by Telegram"
+    return [f"✅ Helper #{helper.index}: @{esc(me.username or str(me.id))} (<a href=\"tg://user?id={me.id}\">profile</a>){flag}"]
+
+
+async def _diag_ytapi() -> list[str]:
+    return [await ytapi.diag()]
 
 
 async def _diag_youtube() -> list[str]:
@@ -374,7 +397,8 @@ async def diagnostics() -> str:
     helper_jobs = [_diag_helper(h) for h in player.helpers()]
     yt_job = _bounded(_diag_youtube(), 40, "YouTube check")
     saavn_job = _bounded(_diag_saavn(), 20, "JioSaavn check")
-    *helper_res, yt_res, saavn_res = await asyncio.gather(*helper_jobs, yt_job, saavn_job)
+    api_job = _bounded(_diag_ytapi(), 15, "Own YouTube API check")
+    *helper_res, yt_res, saavn_res, api_res = await asyncio.gather(*helper_jobs, yt_job, saavn_job, api_job)
     for r in helper_res:
         lines += r
     try:
@@ -387,6 +411,7 @@ async def diagnostics() -> str:
     lines.append(f"✅ JS runtime: {runtime}" if runtime else "❌ <b>No JS runtime (Deno)</b> — YouTube extraction will fail. "
                  "Rebuild the Docker image from the latest repo.")
     lines += yt_res
+    lines += api_res
     cookies = [cookie_manager.yt_label(c[0]) if cookie_manager.is_youtube(c[0]) else c[0] for c in await cred.all_cookies()]
     lines.append(f"🍪 Cookies: {esc(', '.join(cookies)) if cookies else 'none'}")
     proxies = await cred.list_proxies()

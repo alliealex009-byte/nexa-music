@@ -50,9 +50,11 @@ def audio_url(vid: str) -> str:
     return f"{_base()}/v1/audio?{urllib.parse.urlencode({'id': vid, 'key': config.YTAPI_KEY})}"
 
 
-def _fetch(path: str, params: dict, timeout: float) -> dict:
+def _fetch(path: str, params: dict, timeout: float, method: str = "GET", body: bytes | None = None,
+           headers: dict | None = None) -> dict:
     url = f"{_base()}{path}?{urllib.parse.urlencode(params)}" if params else f"{_base()}{path}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {config.YTAPI_KEY}", "User-Agent": "ria-music"})
+    hdrs = {"Authorization": f"Bearer {config.YTAPI_KEY}", "User-Agent": "ria-music", **(headers or {})}
+    req = urllib.request.Request(url, data=body, method=method, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
@@ -154,3 +156,46 @@ def status_line() -> str:
     if resting():
         return f"resting after errors ({last_error or 'limit'}) — the built-in yt-dlp is used"
     return "active — asked first for every YouTube song"
+
+
+async def _admin(method: str, path: str, body: bytes | None = None) -> dict:
+    if not config.YTAPI_ADMIN:
+        raise YtApiError(403, "admin token not set (owner panel → 🌐 YT API → 🔐 Admin token)")
+    return await asyncio.to_thread(_fetch, path, {}, 30, method, body,
+                                   {"X-Admin-Token": config.YTAPI_ADMIN, "Content-Type": "text/plain"})
+
+
+async def upload_cookies(text: str) -> str:
+    """Send a cookies.txt to the API (its own cookies, apart from the bot's)."""
+    try:
+        data = await _admin("POST", "/admin/cookies", text.encode("utf-8"))
+    except YtApiError as e:
+        if e.status == 403 and config.YTAPI_ADMIN:
+            return "❌ The API refused the admin token. Use the ADMIN_TOKEN from your docker-compose.yml."
+        return f"❌ {e.message}"
+    return f"✅ Saved {data.get('cookies', '?')} cookies in the API. It uses them from the next song."
+
+
+async def remove_cookies() -> str:
+    try:
+        await _admin("DELETE", "/admin/cookies")
+    except YtApiError as e:
+        return f"❌ {e.message}"
+    return "🗑 The API's cookies were removed."
+
+
+async def diag() -> str:
+    """One line for /diag (reaches the service, checks the key; costs no quota)."""
+    if not configured():
+        return "ℹ️ Own YouTube API: not set up (owner panel → 🌐 YT API)"
+    try:
+        t0 = time.time()
+        me = await asyncio.to_thread(_fetch, "/v1/me", {}, 10)
+    except YtApiError as e:
+        if e.status in (401, 403):
+            return "❌ Own YouTube API: the key was rejected"
+        return f"❌ Own YouTube API: not reachable ({e.message}) — the built-in yt-dlp is used"
+    ms = int((time.time() - t0) * 1000)
+    state = " · ⏸ resting after errors, yt-dlp is used" if resting() else ""
+    return (f"✅ Own YouTube API: reachable ({ms} ms) · {me.get('used_today', 0)}/{me.get('daily_limit', '?')} requests today · "
+            f"cookies {'✅' if me.get('cookies') else 'none'} · {me.get('cached_files', 0)} songs cached{state}")
