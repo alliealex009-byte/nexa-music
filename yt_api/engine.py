@@ -197,6 +197,33 @@ class Engine:
             except OSError:
                 pass
 
+    def save_cookies(self, text: str) -> int:
+        """Store a Netscape cookies.txt. Returns how many YouTube/Google cookies it has; raises EngineError if none."""
+        lines = [ln for ln in text.replace("\r\n", "\n").split("\n")]
+        count = sum(1 for ln in lines if ln.strip() and not ln.startswith("#") and ln.count("\t") >= 6
+                    and ("youtube.com" in ln or "google.com" in ln))
+        if not count:
+            raise EngineError(400, "no YouTube/Google cookies found: send the Netscape cookies.txt export")
+        if not text.lstrip().startswith("# Netscape") and not text.lstrip().startswith("# HTTP Cookie"):
+            text = "# Netscape HTTP Cookie File\n" + text
+        tmp = self.cookies_file + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, self.cookies_file)
+        try:
+            os.chmod(self.cookies_file, 0o600)
+        except OSError:
+            pass
+        self._blocked_until = 0.0
+        return count
+
+    def remove_cookies(self) -> bool:
+        try:
+            os.remove(self.cookies_file)
+            return True
+        except OSError:
+            return False
+
     def stats(self) -> dict:
         files = glob.glob(os.path.join(self.cache_dir, "*"))
         return {"cached_files": len(files), "cache_mb": round(sum(os.path.getsize(p) for p in files) / 1048576, 1),

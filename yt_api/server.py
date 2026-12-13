@@ -6,7 +6,8 @@
   GET  /v1/prepare?id=VIDEO_ID         -> downloads (or finds in the cache) and returns {ok, url, size}
   GET  /v1/audio?id=VIDEO_ID           -> the audio file (Range supported; play this URL in ffmpeg / a browser)
 Send the key as  Authorization: Bearer KEY   (or X-API-Key, or ?key=).
-Admin (header X-Admin-Token): GET/POST /admin/keys, POST /admin/keys/<id>/disable|enable, DELETE /admin/keys/<id>, GET /admin/stats
+  GET  /v1/me                          -> key name, limits and today's use (not charged)
+Admin (header X-Admin-Token): POST/DELETE /admin/cookies (body = cookies.txt), GET/POST /admin/keys, POST /admin/keys/<id>/disable|enable, DELETE /admin/keys/<id>, GET /admin/stats
 """
 import hmac
 import json
@@ -87,6 +88,12 @@ def make_server(engine: Engine, store: Store, admin_token: str = "", host: str =
                     return self._json(200, {"ok": True, **engine.stats()})
                 if u.path.startswith("/admin/"):
                     return self._admin(u.path, qs, "GET")
+                if u.path == "/v1/me":  # key check for diagnostics: not charged
+                    row = self._auth(qs)
+                    if not row:
+                        return
+                    return self._json(200, {"ok": True, "name": row["name"], "daily_limit": row["daily_limit"],
+                                            "rpm": row["rpm"], "used_today": store.usage_today(row["id"]), **engine.stats()})
                 if u.path == "/v1/search":
                     row = self._auth(qs)
                     q = (qs.get("q") or [""])[0].strip()
@@ -166,6 +173,17 @@ def make_server(engine: Engine, store: Store, admin_token: str = "", host: str =
             if not self._admin_ok():
                 return
             parts = [p for p in path.split("/") if p]  # admin, keys, <id>, <action>
+            if parts == ["admin", "cookies"] and method == "POST":
+                n = int(self.headers.get("Content-Length") or 0)
+                if not n or n > 2_000_000:
+                    return self._json(400, {"error": "send the cookies.txt text (max 2 MB)"})
+                try:
+                    count = engine.save_cookies(self.rfile.read(n).decode("utf-8", "replace"))
+                except EngineError as e:
+                    return self._json(e.status, {"error": e.message})
+                return self._json(200, {"ok": True, "cookies": count})
+            if parts == ["admin", "cookies"] and method == "DELETE":
+                return self._json(200, {"ok": engine.remove_cookies()})
             if parts == ["admin", "stats"] and method == "GET":
                 return self._json(200, {**engine.stats(), "keys": len(store.list_keys())})
             if parts == ["admin", "keys"] and method == "GET":
