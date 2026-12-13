@@ -16,6 +16,7 @@ from pytgcalls import PyTgCalls
 import config
 from services import alerts
 from database import credentials as cred
+from utils import device
 from services import player, proxy_manager
 
 log = logging.getLogger("helpers")
@@ -81,7 +82,7 @@ async def brand(helper: player.Helper, photo: bool = True) -> list[str]:
 async def _start(session: str, source: str, db_id: int | None = None, proxy: str | None = None) -> player.Helper:
     n = len(player.helpers()) + 1
     client = Client(f"ria_helper_{n}", api_id=config.API_ID, api_hash=config.API_HASH, session_string=session,
-                    in_memory=True, proxy=tg_proxy_dict(proxy))
+                    in_memory=True, proxy=tg_proxy_dict(proxy), **device.profile(session[20:70]))
     calls = PyTgCalls(client)
     await client.start()
     try:
@@ -276,7 +277,7 @@ async def login_begin(uid: int, phone: str) -> str:
         return ("❌ No free proxy. Each helper account needs its <b>own</b> proxy: add one in 🧦 Proxies first.")
     phone = "+" + "".join(ch for ch in phone if ch.isdigit())
     client = Client(f"ria_login_{uid}", api_id=config.API_ID, api_hash=config.API_HASH, in_memory=True,
-                    proxy=tg_proxy_dict(proxy))
+                    proxy=tg_proxy_dict(proxy), **device.profile(f"login{uid}{phone}"))
     try:
         await client.connect()
         sent = await client.send_code(phone)
