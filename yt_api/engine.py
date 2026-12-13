@@ -1,0 +1,203 @@
+"""The yt-dlp side of the API: search, info and cached audio files. Uses its own cookies and proxies."""
+import glob
+import logging
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+
+log = logging.getLogger("yt_api")
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+AUDIO_EXTS = ("m4a", "webm", "mp3", "opus", "ogg", "mp4")
+CONTENT_TYPES = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg", "ogg": "audio/ogg", "mp3": "audio/mpeg"}
+
+
+class EngineError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+def classify(exc: Exception) -> str:
+    text = str(exc).lower()
+    if "sign in to confirm" in text or "not a bot" in text or "http error 429" in text or "too many requests" in text:
+        return "blocked"
+    if any(k in text for k in ("video unavailable", "private video", "has been removed", "not available in your country",
+                               "age-restricted", "members-only", "premieres in")):
+        return "unavailable"
+    return "failed"
+
+
+class Engine:
+    def __init__(self, data_dir: str, cache_max_gb: float = 5.0, max_concurrent: int = 3, max_minutes: int = 180):
+        self.data_dir = data_dir
+        self.cache_dir = os.path.join(data_dir, "cache")
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self.cookies_file = os.path.join(data_dir, "cookies.txt")
+        self.proxies_file = os.path.join(data_dir, "proxies.txt")
+        self.cache_max = int(cache_max_gb * 1024 ** 3)
+        self.max_seconds = max_minutes * 60
+        self._slots = threading.Semaphore(max_concurrent)
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+        self._proxy_i = 0
+        self._blocked_until = 0.0
+
+    # ---- plumbing ----------------------------------------------------------------------------------
+    def _proxies(self) -> list[str]:
+        try:
+            with open(self.proxies_file) as f:
+                return [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+        except OSError:
+            return []
+
+    def _opts(self, proxy: str | None, jar: str | None) -> dict:
+        opts = {"quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 20, "retries": 2,
+                "remote_components": ["ejs:github"], "cachedir": os.path.join(self.data_dir, "ytdlp-cache")}
+        if shutil.which("deno"):
+            opts["js_runtimes"] = {"deno": {}}
+        if proxy:
+            opts["proxy"] = proxy
+        if jar:
+            opts["cookiefile"] = jar
+        return opts
+
+    def _with_retries(self, work):
+        """Cookies (copied, so yt-dlp can't change the original) + direct, then each proxy when YouTube blocks us."""
+        import yt_dlp  # noqa: F401  (imported here so the module loads without it for tests)
+        jar = None
+        if os.path.exists(self.cookies_file):
+            fd, jar = tempfile.mkstemp(suffix=".txt")
+            os.close(fd)
+            shutil.copyfile(self.cookies_file, jar)
+        try:
+            plan = [None] + self._proxies()
+            if time.time() < self._blocked_until and len(plan) > 1:
+                plan = plan[1:] + [None]  # our own IP was refused recently: proxies first
+            last: Exception | None = None
+            for proxy in plan:
+                try:
+                    return work(self._opts(proxy, jar))
+                except Exception as e:  # noqa: BLE001
+                    last = e
+                    kind = classify(e)
+                    if kind == "blocked" and proxy is None:
+                        self._blocked_until = time.time() + 1800
+                    if kind == "unavailable":
+                        break
+            raise last  # type: ignore[misc]
+        finally:
+            if jar:
+                try:
+                    os.remove(jar)
+                except OSError:
+                    pass
+
+    # ---- search / info -----------------------------------------------------------------------------
+    def search(self, query: str, limit: int = 5) -> list[dict]:
+        import yt_dlp
+
+        def work(opts):
+            with yt_dlp.YoutubeDL({**opts, "extract_flat": True, "skip_download": True}) as ydl:
+                return ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+        try:
+            info = self._with_retries(work)
+        except Exception as e:  # noqa: BLE001
+            raise EngineError(502, f"search failed: {str(e)[:160]}")
+        out = []
+        for e in (info or {}).get("entries") or []:
+            if e and e.get("id"):
+                out.append({"id": e["id"], "title": e.get("title") or "Unknown", "duration": int(e.get("duration") or 0),
+                            "thumbnail": (e.get("thumbnails") or [{}])[-1].get("url", "") or e.get("thumbnail", "")})
+        return out
+
+    def info(self, vid: str) -> dict:
+        import yt_dlp
+
+        def work(opts):
+            with yt_dlp.YoutubeDL({**opts, "skip_download": True}) as ydl:
+                return ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+        try:
+            i = self._with_retries(work)
+        except Exception as e:  # noqa: BLE001
+            raise EngineError(404 if classify(e) == "unavailable" else 502, f"info failed: {str(e)[:160]}")
+        return {"id": vid, "title": i.get("title") or "Unknown", "duration": int(i.get("duration") or 0),
+                "thumbnail": i.get("thumbnail", ""), "is_live": bool(i.get("is_live"))}
+
+    # ---- audio files -------------------------------------------------------------------------------
+    def cached(self, vid: str) -> str | None:
+        for ext in AUDIO_EXTS:
+            path = os.path.join(self.cache_dir, f"{vid}.{ext}")
+            if os.path.exists(path) and os.path.getsize(path) > 10_000:
+                return path
+        return None
+
+    def ensure_audio(self, vid: str) -> tuple[str, bool]:
+        """(path, was_cached). Downloads once; parallel requests for the same song share the download."""
+        if not ID_RE.match(vid or ""):
+            raise EngineError(400, "bad video id")
+        hit = self.cached(vid)
+        if hit:
+            os.utime(hit, None)
+            return hit, True
+        with self._guard:
+            lock = self._locks.setdefault(vid, threading.Lock())
+        with lock:
+            hit = self.cached(vid)
+            if hit:
+                return hit, True
+            with self._slots:
+                path = self._download(vid)
+            self._prune()
+            return path, False
+
+    def _download(self, vid: str) -> str:
+        import yt_dlp
+        out = os.path.join(self.cache_dir, f"{vid}.%(ext)s")
+
+        def work(opts):
+            o = {**opts, "format": "bestaudio[ext=m4a]/bestaudio/best", "outtmpl": out, "noplaylist": True,
+                 "concurrent_fragment_downloads": 4, "match_filter": self._filter}
+            with yt_dlp.YoutubeDL(o) as ydl:
+                return ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)
+        try:
+            self._with_retries(work)
+        except Exception as e:  # noqa: BLE001
+            for part in glob.glob(os.path.join(self.cache_dir, f"{vid}.*")):
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+            kind = classify(e)
+            raise EngineError(404 if kind == "unavailable" else 429 if kind == "blocked" else 502, f"download failed ({kind})")
+        path = self.cached(vid)
+        if not path:
+            raise EngineError(502, "download produced no file")
+        return path
+
+    def _filter(self, info, *, incomplete=False):
+        if info.get("is_live"):
+            return "live streams are not supported"
+        if (info.get("duration") or 0) > self.max_seconds:
+            return "too long"
+        return None
+
+    def _prune(self):
+        files = [(os.path.getmtime(p), os.path.getsize(p), p) for p in glob.glob(os.path.join(self.cache_dir, "*"))
+                 if not p.endswith(".part")]
+        total = sum(s for _, s, _ in files)
+        for _, size, path in sorted(files):
+            if total <= self.cache_max:
+                break
+            try:
+                os.remove(path)
+                total -= size
+            except OSError:
+                pass
+
+    def stats(self) -> dict:
+        files = glob.glob(os.path.join(self.cache_dir, "*"))
+        return {"cached_files": len(files), "cache_mb": round(sum(os.path.getsize(p) for p in files) / 1048576, 1),
+                "cookies": os.path.exists(self.cookies_file), "proxies": len(self._proxies())}
