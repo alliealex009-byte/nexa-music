@@ -49,7 +49,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.47"
+VERSION = "6.49"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -99,6 +99,9 @@ CACHE_MIN_FREE_PCT = _int("CACHE_MIN_FREE_PCT", 10)  # also evict when the disk 
 MAX_TG_FILE_MB = _int("MAX_TG_FILE_MB", 200)
 CARD_WIDTH = _int("CARD_WIDTH", 0)  # width (px) of the cards sent to chats; 0 = full size (1280). Smaller opens faster
 CARD_QUALITY = _int("CARD_QUALITY", 88)  # JPEG quality of those cards
+YT_COOKIES_BACKUP = _bool("YT_COOKIES_BACKUP", False)  # try without cookies first; cookies only when YouTube blocks (owner panel toggle)
+YTAPI_URL = os.getenv("YTAPI_URL", "").strip()  # our own YouTube API (owner panel → 🌐 YT API overrides)
+YTAPI_KEY = os.getenv("YTAPI_KEY", "").strip()
 MAINTENANCE = False  # owner panel switch (kept in the database): only the owner can use the bot
 ENABLE_VPLAY = _bool("ENABLE_VPLAY", True)
 VIDEO_MAX_HEIGHT = _int("VIDEO_MAX_HEIGHT", 480)  # keep video light on the VPS

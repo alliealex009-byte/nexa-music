@@ -97,6 +97,11 @@ async def main():
     if _v is not None:
         config.ENABLE_VPLAY = _v == "1"
     config.MAINTENANCE = (await _cred.get_kv("maintenance")) == "1"
+    config.YTAPI_URL = (await _cred.get_kv("ytapi_url")) or config.YTAPI_URL
+    config.YTAPI_KEY = (await _cred.get_kv("ytapi_key")) or config.YTAPI_KEY
+    _yb = await _cred.get_kv("yt_cookies_backup")
+    if _yb in ("0", "1"):
+        config.YT_COOKIES_BACKUP = _yb == "1"
     _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
     if _sf is not None:
         config.SAAVN_FIRST = _sf == "1"
