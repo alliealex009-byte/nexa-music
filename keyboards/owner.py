@@ -130,6 +130,9 @@ def helpers_menu(helpers, can_add: bool):
                      b("🔑 Add session string", "own:h:add", style="primary")])
     rows.append([b("🔎 Check helpers", "own:h:check", style="success")])
     rows.append([b("🎨 Set names/bio/photo (slow & careful)", "own:h:brand", style="primary")])
+    prof = [b(f"👤 #{h.index} profile", url=f"tg://user?id={h.id}") for h in helpers if getattr(h, "id", 0)]
+    for i in range(0, len(prof), 2):
+        rows.append(prof[i:i + 2])
     for h in helpers:
         if h.source == "db":
             rows.append([b(f"🗑 Remove #{h.index}", f"own:h:rm:{h.index}", style="danger"),
@@ -148,6 +151,8 @@ def ytapi_menu(configured: bool):
     rows = [[b("🔗 Set URL", "own:ya:url", style="success"), b("🔑 Set key", "own:ya:key", style="success")]]
     if configured:
         rows.append([b("🔍 Test", "own:ya:test", style="primary"), b("🗑 Remove", "own:ya:rm", style="danger")])
+        rows.append([b("🍪 API cookies", "own:ya:ck", style="primary"), b("🔐 Admin token", "own:ya:adm", style="primary")])
+        rows.append([b("🗑 Remove API cookies", "own:ya:ckrm", style="danger")])
     rows.append([BACK])
     return rows
 
