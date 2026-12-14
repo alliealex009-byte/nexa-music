@@ -81,8 +81,9 @@ async def brand(helper: player.Helper, photo: bool = True) -> list[str]:
 
 async def _start(session: str, source: str, db_id: int | None = None, proxy: str | None = None) -> player.Helper:
     n = len(player.helpers()) + 1
-    client = Client(f"ria_helper_{n}", api_id=config.API_ID, api_hash=config.API_HASH, session_string=session,
-                    in_memory=True, proxy=tg_proxy_dict(proxy), **device.profile(session[20:70]))
+    api_id, api_hash, platform = device.api_for(session)
+    client = Client(f"ria_helper_{n}", api_id=api_id, api_hash=api_hash, session_string=session,
+                    in_memory=True, proxy=tg_proxy_dict(proxy), **device.profile(session[20:70], platform))
     calls = PyTgCalls(client)
     await client.start()
     try:
@@ -92,6 +93,7 @@ async def _start(session: str, source: str, db_id: int | None = None, proxy: str
         raise
     helper = player.add_helper(client, calls, source, db_id)
     helper.proxy = proxy
+    helper.platform = platform
     await player.helper_me(helper)
     return helper
 
@@ -243,7 +245,7 @@ def overview() -> str:
             who = f'<a href="tg://user?id={h.id}">{who}</a>'
         busy = player._load(h)
         via = "🧊 FROZEN" if time.time() < h.frozen_until else "🧦 proxy" if h.proxy else "⚠️ no proxy"
-        lines.append(f"{h.index}. <b>{h.name or expected_name(h.index)}</b> · <code>{who}</code> · {busy} group(s) · {via}"
+        lines.append(f"{h.index}. <b>{h.name or expected_name(h.index)}</b> · <code>{who}</code> · {busy} group(s) · {via}{' · 🍎' if getattr(h, 'platform', '') == 'ios' else ''}"
                      f"{'' if h.source == 'env' else ' · panel'}")
     lines.append("\nOne helper can play in many groups at once; more helpers spread the load and avoid flood limits. "
                  "Each account keeps its own proxy for good. Profile branding runs only when you press the button.")
@@ -276,8 +278,12 @@ async def login_begin(uid: int, phone: str) -> str:
     if proxy is None and config.HELPER_REQUIRE_PROXY:
         return ("❌ No free proxy. Each helper account needs its <b>own</b> proxy: add one in 🧦 Proxies first.")
     phone = "+" + "".join(ch for ch in phone if ch.isdigit())
-    client = Client(f"ria_login_{uid}", api_id=config.API_ID, api_hash=config.API_HASH, in_memory=True,
-                    proxy=tg_proxy_dict(proxy), **device.profile(f"login{uid}{phone}"))
+    counts = {"android": 0, "ios": 0}
+    for h in player.helpers():
+        counts[getattr(h, "platform", "android")] += 1
+    api_id, api_hash, platform = device.pick_new(counts)
+    client = Client(f"ria_login_{uid}", api_id=api_id, api_hash=api_hash, in_memory=True,
+                    proxy=tg_proxy_dict(proxy), **device.profile(f"login{uid}{phone}", platform))
     try:
         await client.connect()
         sent = await client.send_code(phone)

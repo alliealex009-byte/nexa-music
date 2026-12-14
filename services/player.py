@@ -31,6 +31,7 @@ class Helper:
     name: str = ""
     source: str = "env"  # env | db
     db_id: int | None = None
+    platform: str = "android"  # which API app (android | ios) this account's session belongs to
     proxy: str | None = None  # the Telegram proxy this account always connects through
     healthy: bool = True  # False while its Telegram connection is dead (watchdog)
     fails: int = 0
