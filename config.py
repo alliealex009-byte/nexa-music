@@ -36,7 +36,9 @@ MAX_HELPERS = _int("MAX_HELPERS", 10)
 # HELPER_PROXIES lines up with SESSION_STRING, then SESSION_STRINGS (space/comma separated, "-" = none for that one).
 HELPER_PROXIES = [x for x in re.split(r"[\s,]+", os.getenv("HELPER_PROXIES", "")) if x]
 DEVICE_SPOOF = _bool("DEVICE_SPOOF", True)  # show helper logins as a normal Android phone instead of "Pyrogram/CPython/Linux"
-DEVICE_SPOOF_MODE = os.getenv("DEVICE_SPOOF_MODE", "mixed").strip().lower()  # android | ios | mixed
+API_ID_IOS = _int("API_ID_IOS")  # optional second pair, registered at my.telegram.org with platform iOS
+API_HASH_IOS = os.getenv("API_HASH_IOS", "")
+HELPER_API_PLATFORM = os.getenv("HELPER_API_PLATFORM", "auto").strip().lower()  # auto | android | ios (new logins only)
 HELPER_REQUIRE_PROXY = _bool("HELPER_REQUIRE_PROXY", True)  # panel-added helpers need a free proxy
 YTDLP_USE_PROXY = _bool("YTDLP_USE_PROXY", False)  # proxies are for helper accounts only unless you turn this on
 HELPER_START_GAP = _int("HELPER_START_GAP", 8)  # seconds between helper log-ins at startup
@@ -51,7 +53,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.51"
+VERSION = "6.52"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")

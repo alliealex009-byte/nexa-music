@@ -41,11 +41,11 @@ if config.SESSION_STRING:
     assistant = Client(
         "nexa_assistant",
         proxy=tg_proxy_dict(_main_proxy),
-        api_id=config.API_ID,
-        api_hash=config.API_HASH,
+        api_id=_device.api_for(config.SESSION_STRING)[0],
+        api_hash=_device.api_for(config.SESSION_STRING)[1],
         session_string=config.SESSION_STRING,
         in_memory=True,
-        **_device.profile(config.SESSION_STRING[20:70]),
+        **_device.profile(config.SESSION_STRING[20:70], _device.api_for(config.SESSION_STRING)[2]),
     )
     calls = PyTgCalls(assistant)
 
