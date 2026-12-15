@@ -126,6 +126,12 @@ async def main():
         player.helpers()[0].proxy = _main_proxy
         await player.assistant_info()
     problems = await helpers.start_extra()
+    for _h in player.helpers():
+        try:
+            await player.helper_me(_h)
+        except Exception:
+            pass
+    log.info("restored %s group->helper links", await player.restore_assignments())
     branding = await helpers.brand_all()
     for line in branding:
         log.info("helper branding: %s", line)
@@ -138,6 +144,7 @@ async def main():
     start_watchdog(bot)
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
+    asyncio.get_event_loop().create_task(player.assignment_saver())
     loop = asyncio.get_event_loop()
     from handlers import extras
     extras._ensure_loop()
