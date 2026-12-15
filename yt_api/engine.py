@@ -110,7 +110,8 @@ class Engine:
         for e in (info or {}).get("entries") or []:
             if e and e.get("id"):
                 out.append({"id": e["id"], "title": e.get("title") or "Unknown", "duration": int(e.get("duration") or 0),
-                            "thumbnail": (e.get("thumbnails") or [{}])[-1].get("url", "") or e.get("thumbnail", "")})
+                            "thumbnail": (e.get("thumbnails") or [{}])[-1].get("url", "") or e.get("thumbnail", ""),
+                            "views": int(e.get("view_count") or 0)})
         return out
 
     def info(self, vid: str) -> dict:
