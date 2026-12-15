@@ -123,7 +123,8 @@ async def search(query: str, limit: int = 5) -> list[Track]:
     for r in data.get("results") or []:
         if r.get("id"):
             out.append(Track(title=r.get("title") or "Unknown", url=f"https://www.youtube.com/watch?v={r['id']}",
-                             duration=int(r.get("duration") or 0), thumbnail=r.get("thumbnail", "")))
+                             duration=int(r.get("duration") or 0), thumbnail=r.get("thumbnail", ""),
+                             views=int(r.get("views") or 0)))
     return out
 
 

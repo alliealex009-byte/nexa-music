@@ -1,5 +1,6 @@
 """Search and link resolution: YouTube Data API -> yt-dlp search -> JioSaavn."""
 import asyncio
+import math
 import re
 import time
 from collections import OrderedDict
@@ -28,6 +29,7 @@ def _entry_to_track(e: dict) -> Track | None:
         url=url,
         duration=int(e.get("duration") or 0),
         thumbnail=(e.get("thumbnails") or [{}])[-1].get("url", "") or e.get("thumbnail", ""),
+        views=int(e.get("view_count") or 0),
     )
 
 
@@ -150,6 +152,23 @@ async def _from_url(url: str, limit: int) -> list[Track]:
 SHORT_SECONDS = 90  # a normal request never plays a Short / reel; those only play from a direct link
 
 
+def _norm(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower()))
+
+
+def similarity(query: str, title: str) -> float:
+    """0..1: how much the title's main part looks like what was typed ("paise paise" ~ "Paisa Paisa - Video Song")."""
+    from difflib import SequenceMatcher
+
+    q = _norm(query)
+    head = _norm(re.split(r"[|\-–—(\[:]", title or "")[0])
+    if not q or not head:
+        return 0.0
+    qt, tt = set(q.split()), set(_norm(title).split())
+    cover = len(qt & tt) / len(qt)
+    return max(SequenceMatcher(None, q, head).ratio(), 0.9 * cover)
+
+
 def rerank(query: str, tracks: list[Track]) -> list[Track]:
     """Best result for a typed request: not a Short, not hashtag spam, not a remix unless asked, official copies first.
     The search engine's own order still counts, so a good top result stays on top."""
@@ -161,7 +180,9 @@ def rerank(query: str, tracks: list[Track]) -> list[Track]:
         i, t = item
         title = (t.title or "")
         low = title.lower()
-        sc = -0.5 * i
+        sc = -0.5 * i + 6 * similarity(query, title)
+        if t.views:
+            sc += 0.8 * math.log10(t.views + 1)  # the well-known upload beats a tiny new one with a similar name
         if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
             sc -= 10
         if title.count("#") >= 2:
@@ -182,7 +203,7 @@ async def resolve_many(query: str, limit: int = 1) -> list[Track]:
     query = query.strip()
     if URL_RE.match(query):
         return await _from_url(query, max(limit, 1))
-    found = rerank(query, await search(query, 6))
+    found = rerank(query, await search(query, 8))
     return found[:1]
 
 
@@ -196,7 +217,7 @@ async def materialize(track: Track) -> Track | None:
     if track.source != "query":
         return track
     query = track.url.removeprefix("search:")
-    found = rerank(query, await search(query, 6))
+    found = rerank(query, await search(query, 8))
     if not found:
         return None
     real = found[0]

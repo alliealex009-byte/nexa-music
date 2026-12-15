@@ -16,6 +16,7 @@ class Track:
     stream_url: str = ""  # direct audio URL (JioSaavn) or local path (Telegram file)
     video: bool = False  # play as video in the video chat
     queued_mid: int = 0  # message id of its "queued" card, removed when it starts playing
+    views: int = 0  # YouTube view count when the search gave it (used to prefer the popular, original upload)
     error: str = ""  # why the last attempt to get a stream failed: blocked | unavailable | failed
 
     @staticmethod

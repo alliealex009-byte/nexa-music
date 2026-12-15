@@ -80,7 +80,7 @@ async def _search_with(key: str, query: str, limit: int) -> list[Track]:
         ids = [i["id"]["videoId"] for i in data.get("items", []) if i.get("id", {}).get("videoId")]
     if not ids:
         return []
-    details = await _get("videos", {"part": "contentDetails,snippet", "id": ",".join(ids)}, key)
+    details = await _get("videos", {"part": "contentDetails,snippet,statistics", "id": ",".join(ids)}, key)
     tracks = []
     for v in details.get("items", []):
         sn = v["snippet"]
@@ -92,6 +92,7 @@ async def _search_with(key: str, query: str, limit: int) -> list[Track]:
                 url=f"https://www.youtube.com/watch?v={v['id']}",
                 duration=iso_seconds(v["contentDetails"].get("duration", "")),
                 thumbnail=thumb,
+                views=int((v.get("statistics") or {}).get("viewCount") or 0),
             )
         )
     order = {i: n for n, i in enumerate(ids)}
