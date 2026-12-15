@@ -153,8 +153,9 @@ SHORT_SECONDS = 90  # a normal request never plays a Short / reel; those only pl
 def rerank(query: str, tracks: list[Track]) -> list[Track]:
     """Best result for a typed request: not a Short, not hashtag spam, not a remix unless asked, official copies first.
     The search engine's own order still counts, so a good top result stays on top."""
-    from utils.versions import is_altered
+    from utils.versions import VERSION_WORDS, is_altered
     asked_altered = is_altered(query)
+    asked_words = {m.group(0).lower() for m in VERSION_WORDS.finditer(query or "")}
 
     def score(item):
         i, t = item
@@ -166,7 +167,9 @@ def rerank(query: str, tracks: list[Track]) -> list[Track]:
         if title.count("#") >= 2:
             sc -= 3
         if is_altered(title) and not asked_altered:
-            sc -= 4
+            sc -= 20  # a remix/reprise/cover is never picked while a normal version is among the results
+        if asked_words and any(m.group(0).lower() in asked_words for m in VERSION_WORDS.finditer(title)):
+            sc += 6  # they asked for this very version (reprise, remix, lofi…)
         if any(w in low for w in ("official", "- topic", "(audio)", "full audio", "audio song")):
             sc += 1.5
         return sc

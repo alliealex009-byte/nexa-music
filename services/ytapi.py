@@ -197,5 +197,5 @@ async def diag() -> str:
         return f"❌ Own YouTube API: not reachable ({e.message}) — the built-in yt-dlp is used"
     ms = int((time.time() - t0) * 1000)
     state = " · ⏸ resting after errors, yt-dlp is used" if resting() else ""
-    return (f"✅ Own YouTube API: reachable ({ms} ms) · {me.get('used_today', 0)}/{me.get('daily_limit', '?')} requests today · "
+    return (f"✅ Own YouTube API: reachable ({ms} ms) · {me.get('used_today', 0)} requests today (limit {me.get('daily_limit', '?')}/day) · {me.get('used_total', me.get('used_today', 0))} in total · "
             f"cookies {'✅' if me.get('cookies') else 'none'} · {me.get('cached_files', 0)} songs cached{state}")

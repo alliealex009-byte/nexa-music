@@ -126,6 +126,55 @@ def mark_frozen(h: Helper):
                     "@SpamBot), or replace it with a new helper.", f"frozen{h.index}", 6 * 3600)
 
 
+def tag(me) -> str:
+    """How to name an assistant in messages: @username, or a profile link when the account has no username."""
+    if getattr(me, "username", None):
+        return "@" + me.username
+    name = " ".join(x for x in (getattr(me, "first_name", None), getattr(me, "last_name", None)) if x) or "assistant"
+    return f'<a href="tg://user?id={me.id}">{name}</a>'
+
+
+_saved_assign: dict[str, int] = {}
+
+
+async def restore_assignments():
+    """After a restart, bring back 'this group is served by that helper' so counts and choices survive."""
+    import json
+
+    from database import credentials as cred
+
+    try:
+        saved = json.loads(await cred.get_kv("helper_assign") or "{}")
+    except Exception:  # noqa: BLE001
+        return 0
+    by_id = {h.id: h for h in _helpers if h.id}
+    n = 0
+    for chat, hid in saved.items():
+        h = by_id.get(hid)
+        if h is not None and int(chat) not in _assign:
+            _assign[int(chat)] = h
+            n += 1
+    _saved_assign.update(saved)
+    return n
+
+
+async def assignment_saver():
+    import json
+
+    from database import credentials as cred
+
+    while True:
+        await asyncio.sleep(30)
+        try:
+            snap = {str(c): h.id for c, h in _assign.items() if h.id}
+            if snap != _saved_assign:
+                await cred.set_kv("helper_assign", json.dumps(snap))
+                _saved_assign.clear()
+                _saved_assign.update(snap)
+        except Exception as e:  # noqa: BLE001
+            log.info("could not save helper assignments: %s", type(e).__name__)
+
+
 def _load(helper: Helper) -> int:
     return sum(1 for h in _assign.values() if h is helper)
 
@@ -375,14 +424,14 @@ async def ensure_assistant(chat_id: int) -> str | None:
         _joined.add(chat_id)
         return None
     if not config.AUTO_JOIN_ASSISTANT:
-        return f"Add the assistant account @{me.username} to this group first."
+        return f"Add the assistant account {tag(me)} to this group first."
     try:
         chat = await _bot.get_chat(chat_id)
         target = chat.username or await _bot.export_chat_invite_link(chat_id)
     except Exception as e:
         log.info("could not get an invite link: %s", type(e).__name__)
-        return (f"🔗 The assistant @{me.username} isn't in this group yet and I can't invite it. Make me an admin with "
-                f"the <b>Invite users</b> right, or add @{me.username} to the group yourself, then try again.")
+        return (f"🔗 The assistant {tag(me)} isn't in this group yet and I can't invite it. Make me an admin with "
+                f"the <b>Invite users</b> right, or add {tag(me)} to the group yourself, then try again.")
     try:
         await helper.client.join_chat(target)
         _joined.add(chat_id)
@@ -404,28 +453,43 @@ async def ensure_assistant(chat_id: int) -> str | None:
             except Exception as e2:
                 log.info("could not approve the join request: %s", type(e2).__name__)
             return (
-                f"⏳ This group needs admin approval for new members. I sent a join request for @{me.username}: "
+                f"⏳ This group needs admin approval for new members. I sent a join request for {tag(me)}: "
                 "approve it under the group's join requests (or give me the \"invite users\" admin right and I'll approve it myself), then try again."
             )
         if name in ("UserBannedInChannel", "UserRestricted"):
-            alerts.fire(f"🚫 <b>Assistant #{helper.index}</b> (@{me.username}) is limited by Telegram and can't join "
+            alerts.fire(f"🚫 <b>Assistant #{helper.index}</b> ({tag(me)}) is limited by Telegram and can't join "
                         "groups. Check it with @SpamBot.", f"helper_limited{helper.index}", 6 * 3600)
-            return (f"🚫 The assistant @{me.username} is limited by Telegram right now and can't join groups. "
+            return (f"🚫 The assistant {tag(me)} is limited by Telegram right now and can't join groups. "
                     "The owner has been told; please try again later.")
         if name == "ChannelsTooMuch":
-            alerts.fire(f"⚠️ <b>Assistant #{helper.index}</b> (@{me.username}) is in the maximum number of groups "
+            alerts.fire(f"⚠️ <b>Assistant #{helper.index}</b> ({tag(me)}) is in the maximum number of groups "
                         "(Telegram limit). Add another helper or run /leaveall.", f"helper_full{helper.index}", 6 * 3600)
-            return (f"⚠️ The assistant @{me.username} has reached Telegram's limit of joined groups. "
+            return (f"⚠️ The assistant {tag(me)} has reached Telegram's limit of joined groups. "
                     "The owner has been told.")
         if name in ("InviteHashExpired", "InviteHashInvalid"):
             return "🔗 The group's invite link is no longer valid. Create a new invite link and try again."
         if name == "UserKicked":
-            return (f"🚫 The assistant @{me.username} was removed from this group. Unban it in the group's "
+            return (f"🚫 The assistant {tag(me)} was removed from this group. Unban it in the group's "
                     "removed-users list, then try again.")
+        if is_frozen_error(e):
+            mark_frozen(helper)
+            return (f"🧊 The assistant {tag(me)} is <b>frozen by Telegram</b> and can't join. "
+                    "Its groups move to another assistant; replace or appeal this account.")
+        if name in ("AuthKeyUnregistered", "SessionRevoked", "SessionExpired", "UserDeactivated", "UserDeactivatedBan"):
+            helper.healthy = False
+            alerts.fire(f"❌ <b>Assistant #{helper.index}</b> ({tag(me)}) lost its login ({name}). Remove it in "
+                        "/owner → 🤖 Helpers and add it again.", f"helper_dead{helper.index}", 6 * 3600)
+            return (f"❌ The assistant {tag(me)} lost its Telegram login ({name}). The owner has been told.")
+        if name == "FloodWait":
+            return "⏳ Telegram asked the assistant to wait a little. Please try again in a minute."
         return (
-            f"I couldn't add the assistant automatically. Add @{me.username} to this group "
+            f"I couldn't add the assistant automatically ({esc_name(name)}). Add {tag(me)} to this group "
             "(or make me an admin with the invite-users right) and try again."
         )
+
+
+def esc_name(name: str) -> str:
+    return "".join(ch for ch in name if ch.isalnum() or ch == "_")
 
 
 async def vc_is_on(chat_id: int) -> bool | None:

@@ -424,8 +424,33 @@ def _jpeg(img) -> bytes:
     return buf.getvalue()
 
 
+def _trim_bars(img, dark: int = 18):
+    """YouTube thumbnails often carry black bars (letterbox). Cut them off so the art fills its frame."""
+    try:
+        w, h = img.size
+        g = img.convert("L")
+
+        def span(px, n):
+            lit = [i for i, v in enumerate(px) if v > dark]
+            return (lit[0], lit[-1] + 1) if lit else (0, n)
+
+        t, b = span(list(g.resize((1, h), Image.BOX).getdata()), h)
+        l, r = span(list(g.resize((w, 1), Image.BOX).getdata()), w)
+        if (b - t) < h * 0.4:
+            t, b = 0, h
+        if (r - l) < w * 0.4:
+            l, r = 0, w
+        if (t + (h - b)) < h * 0.04 and (l + (w - r)) < w * 0.04:
+            return img  # no real bars
+        return img.crop((l, t, r, b))
+    except Exception:  # noqa: BLE001
+        return img
+
+
 def _canvas(cover_bytes: bytes | None, fallback_bytes: bytes | None = None):
     cover = _open(cover_bytes) or _open(fallback_bytes)
+    if cover is not None:
+        cover = _trim_bars(cover)
     if cover is None:
         cover = Image.new("RGB", (600, 600), (40, 40, 60))
         d = ImageDraw.Draw(cover)
