@@ -76,6 +76,11 @@ class Store:
             return None
         return {"id": r[0], "name": r[1], "daily_limit": r[2], "rpm": r[3]}
 
+    def usage_total(self, key_id: int) -> int:
+        with self._lock:
+            r = self._db.execute("SELECT COALESCE(SUM(count), 0) FROM usage WHERE key_id=?", (key_id,)).fetchone()
+        return r[0] if r else 0
+
     def usage_today(self, key_id: int) -> int:
         with self._lock:
             r = self._db.execute("SELECT count FROM usage WHERE key_id=? AND day=?", (key_id, time.strftime("%Y-%m-%d"))).fetchone()

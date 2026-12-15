@@ -93,7 +93,7 @@ def make_server(engine: Engine, store: Store, admin_token: str = "", host: str =
                     if not row:
                         return
                     return self._json(200, {"ok": True, "name": row["name"], "daily_limit": row["daily_limit"],
-                                            "rpm": row["rpm"], "used_today": store.usage_today(row["id"]), **engine.stats()})
+                                            "rpm": row["rpm"], "used_today": store.usage_today(row["id"]), "used_total": store.usage_total(row["id"]), **engine.stats()})
                 if u.path == "/v1/search":
                     row = self._auth(qs)
                     q = (qs.get("q") or [""])[0].strip()

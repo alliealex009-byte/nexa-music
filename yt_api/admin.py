@@ -23,7 +23,7 @@ def main(argv=None):
     elif a.cmd == "list":
         for k in store.list_keys():
             state = "DISABLED" if k["disabled"] else "active"
-            print(f"#{k['id']} {k['name']:<20} {k['prefix']}…  {k['used_today']}/{k['daily_limit']} today  {k['rpm']}/min  {state}  "
+            print(f"#{k['id']} {k['name']:<20} {k['prefix']}…  {k['used_today']}/{k['daily_limit']} today  {store.usage_total(k['id'])} total  {k['rpm']}/min  {state}  "
                   f"created {time.strftime('%Y-%m-%d', time.localtime(k['created']))}")
     else:
         if not (a.arg or "").isdigit():
