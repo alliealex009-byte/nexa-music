@@ -74,3 +74,28 @@ def defancy(text: str) -> str:
 def err_html(err: str) -> str:
     """Assistant/setup errors are written by the bot (they may contain <b>); give plain ones a ❌ in front."""
     return err if err and ord(err[0]) > 127 else f"❌ {err}"
+
+
+def short_count(n: int) -> str:
+    """12400 -> 12.4K, 3500000 -> 3.5M"""
+    for limit, unit in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
+        if n >= limit:
+            v = n / limit
+            return f"{v:.1f}".rstrip("0").rstrip(".") + unit
+    return str(n)
+
+
+def ago(iso: str) -> str:
+    """'2026-12-15T10:00:00Z' -> '2 days ago' (empty when unknown)."""
+    import datetime as _dt
+
+    try:
+        then = _dt.datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    secs = int((_dt.datetime.now(_dt.timezone.utc) - then).total_seconds())
+    for size, name in ((31536000, "year"), (2592000, "month"), (86400, "day"), (3600, "hour"), (60, "minute")):
+        if secs >= size:
+            n = secs // size
+            return f"{n} {name}{'s' if n != 1 else ''} ago"
+    return "just now"
