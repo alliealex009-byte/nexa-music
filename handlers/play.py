@@ -359,7 +359,8 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
     elif mix:
         tracks = await asyncio.wait_for(_mix_tracks(query), config.SEARCH_TIMEOUT)
     else:
-        tracks = await asyncio.wait_for(music_search.resolve_many(query, config.MAX_PLAYLIST_IMPORT),
+        kw = {"allow_saavn": False} if (video and config.SAAVN_FIRST) else {}  # a video request must come from YouTube
+        tracks = await asyncio.wait_for(music_search.resolve_many(query, config.MAX_PLAYLIST_IMPORT, **kw),
                                         config.SEARCH_TIMEOUT)
     if not tracks:
         joining.cancel()

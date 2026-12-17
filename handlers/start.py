@@ -91,21 +91,36 @@ async def start_cmd(client: Client, message: Message):
 
 
 async def song_card(message: Message, video_id: str):
-    """Opened from a song link in a player card: title, a way to the original, and how to play it."""
+    """Opened from a song link in a player card: track information and how to play it."""
     import re as _re
 
     from services import youtube_api
     from services.ui import b
+    from utils.text import ago, fmt_duration, short_count
 
     if not _re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         return await send_welcome(message, message.from_user.first_name)
-    track = await youtube_api.oembed(video_id)
-    title = esc(track.title) if track else "this song"
-    rows = [[b("▶️ Open on YouTube", url=f"https://www.youtube.com/watch?v={video_id}")],
+    d = await youtube_api.details(video_id)
+    link = f"https://www.youtube.com/watch?v={video_id}"
+    lines = [f"<blockquote>🎵 <b>{esc(d['title']) if d else 'this song'}</b></blockquote>", ""]
+    if d:
+        if d["duration"]:
+            lines.append(f"⏱ <b>Duration:</b> {fmt_duration(d['duration'])} minutes")
+        if d["views"]:
+            lines.append(f"👁 <b>Views:</b> {short_count(d['views'])} views")
+        when = ago(d["published"])
+        if when:
+            lines.append(f"📅 <b>Uploaded:</b> {when}")
+        if d["channel"]:
+            lines.append(f"📺 <b>Channel:</b> {esc(d['channel'])}")
+        lines.append("")
+    lines.append(f"In a group with me, play it with\n<code>/play https://youtu.be/{video_id}</code>")
+    rows = [[b("▶️ Open on YouTube", url=link)],
             [b("➕ Add me to a group", url=f"https://t.me/{ui.bot_username}?startgroup=true", style="success")]]
-    text = (f"<blockquote>🎵 <b>{title}</b></blockquote>\nIn a group with me, play it with\n"
-            f"<code>/play https://youtu.be/{video_id}</code>")
-    await ui.send(message.chat.id, text, rows, photo=track.thumbnail if track and track.thumbnail else None)
+    if config.SUPPORT_GROUP:
+        rows.append([b("💬 Support", url=f"https://t.me/{config.SUPPORT_GROUP}")])
+    await ui.send(message.chat.id, "\n".join(lines), rows,
+                  photo=d["thumbnail"] if d and d["thumbnail"] else None)
 
 
 @Client.on_message(filters.command("help"))
