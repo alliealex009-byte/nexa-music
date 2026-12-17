@@ -382,7 +382,12 @@ async def get_source(track: Track) -> str | None:
     if track.source == "saavn":
         track.via = "JioSaavn"
         sid = track.url.removeprefix("saavn:")
-        return await saavn.stream_url(sid) or track.stream_url or None
+        src = await saavn.stream_url(sid) or track.stream_url or None
+        if src:
+            return src
+        # JioSaavn couldn't give the audio: play the same song from YouTube instead
+        track.url, track.source, track.stream_url = f"search:{track.title.split(' - ', 1)[-1]}", "query", ""
+        return await get_source(track)
     if track.source == "query":
         real = await music_search.materialize(track)
         if not real:

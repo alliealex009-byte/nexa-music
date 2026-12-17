@@ -164,5 +164,40 @@ async def oembed(video_id: str) -> Track | None:
                 data = await r.json(content_type=None)
     except Exception:
         return None
-    return Track(title=html.unescape(data.get("title", "Unknown")), url=f"https://www.youtube.com/watch?v={video_id}",
-                 thumbnail=data.get("thumbnail_url", ""))
+    t = Track(title=html.unescape(data.get("title", "Unknown")), url=f"https://www.youtube.com/watch?v={video_id}",
+              thumbnail=data.get("thumbnail_url", ""))
+    t.channel = data.get("author_name", "")  # plain attribute: only the song page reads it
+    return t
+
+
+async def details(video_id: str) -> dict | None:
+    """Everything the song page shows: title, length, views, upload time, channel, cover. API first, oEmbed as backup."""
+    for key_id, key in await cred.usable_keys():
+        try:
+            data = await _get("videos", {"part": "contentDetails,snippet,statistics", "id": video_id}, key)
+        except KeyProblem as e:
+            if e.kind == "quota":
+                await cred.mark_exhausted(key_id, next_reset())
+            elif e.kind == "invalid":
+                await cred.mark_invalid(key_id)
+            else:
+                break
+            continue
+        except Exception:
+            break
+        items = data.get("items") or []
+        if items:
+            v = items[0]
+            sn = v["snippet"]
+            thumbs = sn.get("thumbnails", {})
+            return {"title": html.unescape(sn.get("title", "Unknown")), "channel": sn.get("channelTitle", ""),
+                    "published": sn.get("publishedAt", ""),
+                    "duration": iso_seconds(v["contentDetails"].get("duration", "")),
+                    "views": int((v.get("statistics") or {}).get("viewCount") or 0),
+                    "thumbnail": (thumbs.get("maxres") or thumbs.get("high") or thumbs.get("default") or {}).get("url", "")}
+        break
+    t = await oembed(video_id)
+    if not t:
+        return None
+    return {"title": t.title, "channel": getattr(t, "channel", ""), "published": "", "duration": 0, "views": 0,
+            "thumbnail": t.thumbnail}

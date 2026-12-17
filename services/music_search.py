@@ -161,48 +161,108 @@ def similarity(query: str, title: str) -> float:
     from difflib import SequenceMatcher
 
     q = _norm(query)
-    head = _norm(re.split(r"[|\-–—(\[:]", title or "")[0])
-    if not q or not head:
+    if not q or not title:
+        return 0.0
+    parts = [_norm(x) for x in re.split(r"[|\-–—(\[:]", title)[:3]]
+    parts = [x for x in parts if x]
+    if not parts:
         return 0.0
     qt, tt = set(q.split()), set(_norm(title).split())
     cover = len(qt & tt) / len(qt)
-    return max(SequenceMatcher(None, q, head).ratio(), 0.9 * cover)
+    return max(max(SequenceMatcher(None, q, x).ratio() for x in parts), 0.9 * cover)
+
+
+def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, top_views: int = 0) -> float:
+    from utils.versions import VERSION_WORDS, is_altered
+
+    title = t.title or ""
+    low = title.lower()
+    sc = -0.5 * i + 8 * similarity(query, title)
+    if t.views and top_views > 1:
+        sc += 2.0 * math.log10(t.views + 1) / math.log10(top_views + 1)  # the well-known upload beats a tiny new one
+    if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
+        sc -= 10
+    if title.count("#") >= 2:
+        sc -= 3
+    if is_altered(title) and not asked_altered:
+        sc -= 20  # a remix/reprise/cover is never picked while a normal version is among the results
+    if asked_words and any(m.group(0).lower() in asked_words for m in VERSION_WORDS.finditer(title)):
+        sc += 6  # they asked for this very version (reprise, remix, lofi…)
+    if any(w in low for w in ("official", "- topic", "(audio)", "full audio", "audio song")):
+        sc += 0.8
+    return sc
+
+
+def _asked(query: str):
+    from utils.versions import VERSION_WORDS, is_altered
+
+    return is_altered(query), {m.group(0).lower() for m in VERSION_WORDS.finditer(query or "")}
 
 
 def rerank(query: str, tracks: list[Track]) -> list[Track]:
     """Best result for a typed request: not a Short, not hashtag spam, not a remix unless asked, official copies first.
     The search engine's own order still counts, so a good top result stays on top."""
-    from utils.versions import VERSION_WORDS, is_altered
-    asked_altered = is_altered(query)
-    asked_words = {m.group(0).lower() for m in VERSION_WORDS.finditer(query or "")}
-
-    def score(item):
-        i, t = item
-        title = (t.title or "")
-        low = title.lower()
-        sc = -0.5 * i + 6 * similarity(query, title)
-        if t.views:
-            sc += 0.8 * math.log10(t.views + 1)  # the well-known upload beats a tiny new one with a similar name
-        if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
-            sc -= 10
-        if title.count("#") >= 2:
-            sc -= 3
-        if is_altered(title) and not asked_altered:
-            sc -= 20  # a remix/reprise/cover is never picked while a normal version is among the results
-        if asked_words and any(m.group(0).lower() in asked_words for m in VERSION_WORDS.finditer(title)):
-            sc += 6  # they asked for this very version (reprise, remix, lofi…)
-        if any(w in low for w in ("official", "- topic", "(audio)", "full audio", "audio song")):
-            sc += 1.5
-        return sc
-
-    return [t for _, t in sorted(enumerate(tracks), key=lambda it: -score(it))]
+    ask, words = _asked(query)
+    top = max((t.views for t in tracks), default=0)
+    return [t for _, t in sorted(enumerate(tracks), key=lambda it: -_score(query, it[0], it[1], ask, words, top))]
 
 
-async def resolve_many(query: str, limit: int = 1) -> list[Track]:
+STRONG = 0.85  # a result this close to what was typed (and a normal version) is taken at once, without waiting for the other platform
+
+
+def pick_best(query: str, yt: list[Track], sv: list[Track]) -> Track | None:
+    """Best song across YouTube and JioSaavn candidates. JioSaavn gets a bonus: direct audio, no YouTube limits."""
+    ask, words = _asked(query)
+    top = max((t.views for t in yt), default=0)
+    scored = [(_score(query, i, t, ask, words, top), t) for i, t in enumerate(yt)]
+    scored += [(_score(query, i, t, ask, words, top) + 2.0, t) for i, t in enumerate(sv) if t.stream_url]
+    return max(scored, key=lambda x: x[0])[1] if scored else None
+
+
+def _strong(query: str, tracks: list[Track]) -> bool:
+    from utils.versions import is_altered
+
+    ask, _ = _asked(query)
+    return any(similarity(query, t.title) >= STRONG and (ask or not is_altered(t.title))
+               and not (t.duration and t.duration < SHORT_SECONDS) for t in tracks)
+
+
+async def _search_both(query: str) -> list[Track]:
+    """YouTube and JioSaavn at the same time; the first one with a clearly right song wins, else the best of both."""
+    yt_task = asyncio.ensure_future(search(query, 8))
+    sv_task = asyncio.ensure_future(asyncio.wait_for(saavn.search(query, 6), 8))
+    first_for = {yt_task: "yt", sv_task: "sv"}
+    results: dict[str, list[Track]] = {}
+    pending = set(first_for)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=20)
+            if not done:
+                break
+            for d in done:
+                try:
+                    results[first_for[d]] = d.result() or []
+                except Exception:  # noqa: BLE001
+                    results[first_for[d]] = []
+            got = results.get("yt", []) + results.get("sv", [])
+            if got and _strong(query, got):
+                break
+    finally:
+        for t in pending:
+            t.cancel()
+    best = pick_best(query, results.get("yt", []), results.get("sv", []))
+    return [best] if best else []
+
+
+async def resolve_many(query: str, limit: int = 1, allow_saavn: bool = True) -> list[Track]:
     """Text or link -> tracks. Collections (playlists/albums) return up to `limit` tracks."""
     query = query.strip()
     if URL_RE.match(query):
         return await _from_url(query, max(limit, 1))
+    if config.SAAVN_FIRST and allow_saavn:
+        both = await _search_both(query)
+        if both:
+            return both
     found = rerank(query, await search(query, 8))
     return found[:1]
 
