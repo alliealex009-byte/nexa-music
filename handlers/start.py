@@ -101,7 +101,6 @@ async def song_card(message: Message, video_id: str):
     if not _re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         return await send_welcome(message, message.from_user.first_name)
     d = await youtube_api.details(video_id)
-    link = f"https://www.youtube.com/watch?v={video_id}"
     lines = [f"<blockquote>🎵 <b>{esc(d['title']) if d else 'this song'}</b></blockquote>", ""]
     if d:
         if d["duration"]:
@@ -114,9 +113,10 @@ async def song_card(message: Message, video_id: str):
         if d["channel"]:
             lines.append(f"📺 <b>Channel:</b> {esc(d['channel'])}")
         lines.append("")
-    lines.append(f"In a group with me, play it with\n<code>/play https://youtu.be/{video_id}</code>")
-    rows = [[b("▶️ Open on YouTube", url=link)],
-            [b("➕ Add me to a group", url=f"https://t.me/{ui.bot_username}?startgroup=true", style="success")]]
+    name = d["title"] if d else ""
+    lines.append("In a group with me, play it with\n<code>/play " + esc(name[:80]) + "</code>" if name
+                 else "In a group with me, use /play and the song name.")
+    rows = [[b("➕ Add me to a group", url=f"https://t.me/{ui.bot_username}?startgroup=true", style="success")]]
     if config.SUPPORT_GROUP:
         rows.append([b("💬 Support", url=f"https://t.me/{config.SUPPORT_GROUP}")])
     await ui.send(message.chat.id, "\n".join(lines), rows,
