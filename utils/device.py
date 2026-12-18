@@ -9,16 +9,16 @@ import hashlib
 import config
 
 _PHONES = [
-    ("Samsung Galaxy A55 5G", "SDK 34"), ("Samsung Galaxy S23", "SDK 34"), ("Samsung Galaxy A34 5G", "SDK 34"),
-    ("Xiaomi Redmi Note 12 Pro", "SDK 33"), ("Xiaomi POCO X5 Pro", "SDK 33"), ("OnePlus Nord CE 3", "SDK 34"),
-    ("realme 11 Pro", "SDK 33"), ("vivo V29", "SDK 34"), ("OPPO Reno10 5G", "SDK 33"),
-    ("Google Pixel 7", "SDK 34"), ("Motorola Edge 40", "SDK 33"), ("iQOO Neo 7", "SDK 33"),
+    ("Samsung Galaxy S24 Ultra", "Android 16"), ("Samsung Galaxy S23", "Android 15"), ("Samsung Galaxy A55 5G", "Android 15"),
+    ("Xiaomi Redmi Note 13 Pro", "Android 15"), ("Xiaomi POCO X6 Pro", "Android 15"), ("OnePlus Nord CE 4", "Android 15"),
+    ("realme 12 Pro", "Android 15"), ("vivo V30", "Android 15"), ("OPPO Reno11 5G", "Android 14"),
+    ("Google Pixel 8", "Android 16"), ("Motorola Edge 50", "Android 15"), ("iQOO Neo 9 Pro", "Android 15"),
 ]
 _IPHONES = [
-    ("iPhone 15 Pro", "iOS 17.5.1"), ("iPhone 15", "iOS 17.6"), ("iPhone 14 Pro Max", "iOS 17.5.1"),
-    ("iPhone 14", "iOS 17.4.1"), ("iPhone 13", "iOS 17.6"), ("iPhone 12", "iOS 17.5"), ("iPhone 11", "iOS 17.4"),
+    ("iPhone 16 Pro", "iOS 18.2"), ("iPhone 16", "iOS 18.1"), ("iPhone 15 Pro Max", "iOS 18.2"),
+    ("iPhone 15", "iOS 18.1"), ("iPhone 14 Pro", "iOS 18.0"), ("iPhone 14", "iOS 17.6"), ("iPhone 13", "iOS 18.1"),
 ]
-_APPS = ["10.14.5", "11.0.2", "11.2.3", "11.3.1"]
+_APPS = ["12.5.1", "13.2.0", "13.3.1", "13.4.6", "14.5.3"]
 
 
 def ios_ready() -> bool:
@@ -67,4 +67,4 @@ def profile(seed: str, platform: str = "android") -> dict:
     pool = _IPHONES if platform == "ios" else _PHONES
     model, system = pool[h % len(pool)]
     return {"device_model": model, "system_version": system, "app_version": _APPS[(h >> 8) % len(_APPS)],
-            "lang_code": "en"}
+            "lang_code": "en", "system_lang_code": "en-US"}
