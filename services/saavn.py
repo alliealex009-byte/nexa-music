@@ -149,6 +149,18 @@ async def search_checked(query: str, limit: int = 5) -> tuple[list[Track], bool]
     return out, True
 
 
+async def suggestions(song_id: str, limit: int = 10) -> list[Track]:
+    """JioSaavn's own 'songs like this' list (needs the newer API style; empty on the legacy one)."""
+    if config.SAAVN_API_STYLE == "legacy" or not song_id:
+        return []
+    try:
+        data = await _get(f"/songs/{song_id}/suggestions", {"limit": limit})
+    except Exception as e:
+        log.info("saavn suggestions failed: %s", type(e).__name__)
+        return []
+    return [t for t in (to_track(x) for x in _results(data)[:limit]) if t and t.stream_url]
+
+
 async def from_link(link: str) -> Track | None:
     try:
         if config.SAAVN_API_STYLE == "legacy":

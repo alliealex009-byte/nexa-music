@@ -98,6 +98,9 @@ async def _start(session: str, source: str, db_id: int | None = None, proxy: str
     return helper
 
 
+DEAD_SESSION = {"AuthKeyUnregistered", "SessionRevoked", "SessionExpired", "UserDeactivated", "UserDeactivatedBan"}
+
+
 async def start_extra() -> list[str]:
     """Start helpers #2.. from SESSION_STRINGS and the database, one at a time with a pause in between
     (logging many accounts in from one IP in the same second looks like abuse). Returns problems for the owner."""
@@ -123,8 +126,13 @@ async def start_extra() -> list[str]:
         try:
             await _start(session, source, db_id, proxy)
         except Exception as e:
-            log.warning("helper session failed to start: %s", type(e).__name__)
-            problems.append(f"A helper session failed to start ({type(e).__name__}); check or remove it.")
+            name = type(e).__name__
+            log.warning("helper session failed to start: %s", name)
+            if name in DEAD_SESSION:  # kept in the list on purpose: the owner decides
+                problems.append(f"A helper's Telegram login was ended ({name}). It stays in the list: open it in "
+                                "/owner → 🤖 Helpers to remove it, or add the account again.")
+            else:
+                problems.append(f"A helper session failed to start ({name}); check or remove it.")
     return problems
 
 
