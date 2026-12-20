@@ -73,7 +73,7 @@ def player_controls(more: bool = False, loop: str = "off", muted: bool = False, 
                   else b("⏸", "ctl:pause", style="primary", emoji="pause"))
         rows = []
         if bar:
-            rows.append([b(bar, "noop")])
+            rows.append([b(bar, "noop", style="danger" if paused else "success")])  # green while playing, red when paused
         rows += [
             [b("10-", "ctl:seekb", emoji="back"), middle, b("10+", "ctl:seekf", emoji="skip")],
             [b("⏭ Skip", "ctl:skip", style="primary", emoji="skip"), b("⏹ End", "ctl:stop", style="danger", emoji="stop")],
