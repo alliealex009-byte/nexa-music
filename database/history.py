@@ -60,3 +60,12 @@ async def liked_chat(chat_id: int, days: int = 60, limit: int = 40):
             "SELECT title, url, MAX(duration), COUNT(*) c FROM plays WHERE chat_id=? AND ts>? AND url LIKE 'http%' "
             "GROUP BY url ORDER BY c DESC, MAX(id) DESC LIMIT ?", (chat_id, int(time.time()) - days * 86400, limit))
         return [(r[0], r[1], r[2] or 0) for r in await cur.fetchall()]
+
+
+async def top_listeners(chat_id: int, days: int = 30, limit: int = 3):
+    """(name, songs requested) of the people who asked for the most songs in this chat."""
+    async with connect() as db:
+        cur = await db.execute(
+            "SELECT MAX(user_name), COUNT(*) c FROM plays WHERE chat_id=? AND ts>? AND user_id>0 "
+            "GROUP BY user_id ORDER BY c DESC LIMIT ?", (chat_id, int(time.time()) - days * 86400, limit))
+        return [(r[0] or "User", r[1]) for r in await cur.fetchall()]

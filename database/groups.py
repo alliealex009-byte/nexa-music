@@ -8,7 +8,7 @@ DEFAULTS = {
     "volume": 100,
     "auto_pause": True,  # pause when nobody is in the voice chat
     "idle_stop": True,  # leave the voice chat after it stayed empty for a while
-    "play_mode": "everyone",  # who may start playback: everyone | admins | auth
+    "play_mode": "everyone",  # who may start playback: everyone | admins | auth | approval (members' requests wait for an admin)
     "delete_commands": True,  # delete users' command messages
     "auto_delete": 0,  # delete bot messages after N minutes (0 = off, 2-7)
     "silent": False,  # True hides plain confirmations ("Paused", "Skipped"…); player and queue cards always show
@@ -17,11 +17,12 @@ DEFAULTS = {
     "lyrics": False,  # show the Lyrics button and allow /lyrics in this group
     "karaoke": False,  # live lyric line on the now-playing card
     "welcome": False,  # welcome card for new members
+    "vc_alerts": False,  # short "joined / left the voice chat" alerts that delete themselves
     "join_accept": False,  # approve join requests automatically once the member passed the DM verification
 }
 BOOL_KEYS = {k for k, v in DEFAULTS.items() if isinstance(v, bool)}
 CHOICES = {
-    "play_mode": ("everyone", "admins", "auth"),
+    "play_mode": ("everyone", "admins", "auth", "approval"),
     "auto_delete": (0, 2, 3, 4, 5, 6, 7),
     "language": ("en", "hi"),
 }
