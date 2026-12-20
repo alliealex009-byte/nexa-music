@@ -128,6 +128,12 @@ async def control_cb(client: Client, q: CallbackQuery):
         return await _safe_answer(q, {"saved": f"❤️ Saved to your favorites: {cur.title[:60] if cur else ''}",
                                       "exists": "❤️ Already in your favorites.",
                                       "none": "Nothing is playing."}[res], show_alert=res != "saved")
+    if action == "vote":  # anyone in the group can vote, even when playback controls are admin-only
+        from handlers.social import cast_vote
+
+        state, n, need = await cast_vote(chat_id, q.from_user.id)
+        return await _safe_answer(q, {"none": "Nothing is playing.", "skipped": "⏭ Skipping…",
+                                      "voted": f"🗳 Vote counted: {n}/{need}"}[state], show_alert=state == "none")
     if action in ("more", "back"):
         await _rerender(q, settings, more=action == "more")
         return await _safe_answer(q, )
@@ -231,6 +237,8 @@ async def pick_cb(client: Client, q: CallbackQuery):
         text = queued_text(track, pos, 0, lang)
     elif status == "full":
         text = "⚠️ The queue is full."
+    elif status == "duplicate":
+        text = "♻️ That song is already playing or in the queue."
     elif status == "toolong":
         from handlers.play import limit_text
 

@@ -196,6 +196,27 @@ def limit_text() -> str:
     return f"{m // 60}h {m % 60}m" if m >= 60 and m % 60 else (f"{m // 60}h" if m >= 60 else f"{m} min")
 
 
+def _without_duplicates(chat_id: int, tracks: list[Track]) -> list[Track]:
+    """Drop songs that are already playing or waiting (same link, or the same song under another upload).
+    A playlist with a few repeats still loads; only a request that adds nothing new is refused."""
+    from utils.versions import same_song, song_key
+
+    seen_urls, seen_keys = set(), []
+    for t in [queue_manager.current(chat_id), *queue_manager.upcoming(chat_id)]:
+        if t:
+            seen_urls.add(t.url)
+            seen_keys.append(song_key(t.title))
+    out = []
+    for t in tracks:
+        k = song_key(t.title)
+        if t.url in seen_urls or any(same_song(k, x) for x in seen_keys):
+            continue
+        out.append(t)
+        seen_urls.add(t.url)
+        seen_keys.append(k)
+    return out
+
+
 async def enqueue_tracks(chat_id: int, tracks: list[Track], user_id: int, user_name: str, *,
                          video: bool = False, force: bool = False) -> tuple[str, int, int]:
     """Returns (status, position, extra_tracks_queued). status "toolong" = nothing was allowed by the length limit."""
@@ -203,6 +224,11 @@ async def enqueue_tracks(chat_id: int, tracks: list[Track], user_id: int, user_n
     if not allowed:
         return "toolong", 0, 0
     tracks = allowed
+    if not force:
+        fresh = _without_duplicates(chat_id, tracks)
+        if not fresh:
+            return "duplicate", 0, 0
+        tracks = fresh
     for t in tracks:
         t.requested_by, t.requested_name = user_id, user_name
         t.video = video or t.video
@@ -227,6 +253,9 @@ async def _finish(message: Message, ctx: Ctx, progress: int | None, status: str,
         return await _edit_or_send(message, progress, text)
     if status == "full":
         return await _edit_or_send(message, progress, ctx.t("queue_full"))
+    if status == "duplicate":
+        return await _edit_or_send(message, progress, f"♻️ <b>{esc(first.title)}</b> is already playing or in the "
+                                                      "queue. Use /fplay to play it right now anyway.")
     if status == "toolong":
         return await _edit_or_send(message, progress, f"⏱ That one is too long. The limit is <b>{limit_text()}</b> "
                                                       "per song or video.")
@@ -371,6 +400,14 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
         from services import audio_provider, cardimg
         asyncio.ensure_future(audio_provider.prefetch(tracks[0]))
         asyncio.ensure_future(cardimg.fetch(nowplaying.thumbnail_for(tracks[0])))  # cover is ready when the card is drawn
+    if ctx.settings.get("play_mode") == "approval":
+        from handlers.features import ask_approval
+        from utils.permissions import message_is_privileged
+
+        if not await message_is_privileged(client, message):  # members' requests wait for an admin's tap
+            joining.cancel()
+            uid, name = _requester(message)
+            return await ask_approval(message, progress, tracks, uid, name, video=video, force=force)
     err = await joining
     if err:
         return await _edit_or_send(message, progress, err_html(err))

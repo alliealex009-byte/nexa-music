@@ -52,6 +52,9 @@ async def show_home(q):
     if config.WELCOME_IMAGE and not getattr(q.message, "photo", None):
         await ui.delete(chat_id, mid)
         await ui.send(chat_id, text, rows, photo=config.WELCOME_IMAGE, sticky=True)
+    elif (config.WELCOME_IMAGE and config.WELCOME_DM_SPOILER and chat_id > 0
+          and await ui.edit_photo(chat_id, mid, text, rows, photo=config.WELCOME_IMAGE, spoiler=True)):
+        return
     else:
         await ui.edit_cb(q, text, rows)
 
