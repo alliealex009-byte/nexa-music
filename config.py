@@ -54,10 +54,11 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.64"
+VERSION = "6.67"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
+WELCOME_DM_SPOILER = _bool("WELCOME_DM_SPOILER", True)  # blur the banner in the bot's welcome DM until tapped
 WELCOME_SPOILER = _bool("WELCOME_SPOILER", True)  # blur the new-member welcome picture until tapped
 WELCOME_IMAGE = _str("WELCOME_IMAGE") or (DEFAULT_BANNER if os.path.exists(DEFAULT_BANNER) else "")  # URL, file_id or local path
 
