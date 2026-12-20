@@ -5,7 +5,7 @@ import time
 
 import config
 from database import groups as groups_db
-from services import player, queue_manager
+from services import player, queue_manager, vc_alerts
 
 log = logging.getLogger("vcmon")
 
@@ -35,6 +35,7 @@ def forget(chat_id: int):
     _empty_ticks.pop(chat_id, None)
     _empty_since.pop(chat_id, None)
     _last_count.pop(chat_id, None)
+    vc_alerts.forget(chat_id)
 
 
 async def humans_in_call(chat_id: int) -> int | None:
@@ -44,6 +45,10 @@ async def humans_in_call(chat_id: int) -> int | None:
     except Exception:
         return None
     me = await player.assistant_id(chat_id)
+    try:
+        await vc_alerts.observe(chat_id, {getattr(p, "user_id", None) for p in parts})
+    except Exception:  # noqa: BLE001
+        log.exception("vc alerts")
     return sum(1 for p in parts if getattr(p, "user_id", None) != me)
 
 

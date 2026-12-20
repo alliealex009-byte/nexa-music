@@ -82,9 +82,10 @@ def caption(chat_id: int, track: Track, settings: dict, lines: list | None = Non
     body = [f"<b>TRACK:</b> {name}{extra}", f"<b>DURATION:</b> {dur}",
             f"<b>REQUESTED BY:</b> {esc(track.requested_name or '—')}"]
     if settings.get("karaoke") and lines:
-        words = lyrics.line_at(lines, pos + 0.5)
-        if words:
-            body.append(f"🎤 <i>{esc(words)}</i>")
+        prev, words, nxt = lyrics.window(lines, pos + 0.5)
+        if words:  # the line being sung in bold, the one before and after in italics, so people can sing along
+            body.append("🎤 " + (f"<i>{esc(prev)}</i>\n" if prev else "") + f"▶ <b>{esc(words)}</b>"
+                        + (f"\n<i>{esc(nxt)}</i>" if nxt else ""))
     text = f"<blockquote>{icon} <b>{head}</b></blockquote>\n<blockquote expandable>" + "\n".join(body) + "</blockquote>"
     # a photo caption holds 1024 visible characters; titles are the only unbounded part
     if len(strip_html(text)) > 1000:
@@ -199,6 +200,16 @@ async def stop_live(chat_id: int, delete: bool = False, final: str | None = None
     if delete:
         await ui.delete(chat_id, card.message_id)
     elif final:
+        if card.has_photo and config.ENDED_SPOILER:
+            # the finished card keeps its picture, blurred, so old cards do not clutter the chat
+            try:
+                img = await cardimg.render(cardimg.render_player, card.cover, card.track.title,
+                                           f"Requested by {card.track.requested_name or '—'}", card.track.duration,
+                                           True, card.fallback, card.track.duration)
+            except Exception:  # noqa: BLE001
+                img = None
+            if img and await ui.edit_photo(chat_id, card.message_id, final, None, photo_bytes=img, spoiler=True):
+                return
         await ui.edit(chat_id, card.message_id, final, None, caption=card.has_photo)
 
 

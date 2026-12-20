@@ -109,6 +109,35 @@ def is_frozen_error(e: Exception) -> bool:
     return "FROZEN_METHOD_INVALID" in text or "FROZEN_PARTICIPANT_MISSING" in text or "FROZEN_ACCOUNT" in text
 
 
+_NO_VC_WORDS = ("NOACTIVEGROUPCALL", "NO ACTIVE", "GROUPCALL_INVALID", "GROUPCALLNOTFOUND", "GROUP_CALL_INVALID",
+                "GROUPCALL_FORBIDDEN", "NO_GROUPCALL", "VOICE CHAT NOT", "CALL NOT FOUND", "NOT STARTED", "NO VOICE CHAT",
+                "NO GROUP CALL", "GROUPCALL_NOT")
+
+
+def is_no_vc_error(e: Exception) -> bool:
+    """py-tgcalls reports "no voice chat is running" under different names/messages depending on its version."""
+    text = f"{type(e).__name__} {e}".upper()
+    return any(w in text for w in _NO_VC_WORDS)
+
+
+async def vc_is_off(chat_id: int) -> bool:
+    """Ask Telegram whether the group has no voice chat running (False when it can't tell)."""
+    try:
+        from pyrogram.raw import functions, types
+
+        client = helper_for(chat_id).client
+        peer = await client.resolve_peer(chat_id)
+        if isinstance(peer, types.InputPeerChannel):
+            full = await client.invoke(functions.channels.GetFullChannel(channel=peer))
+        elif isinstance(peer, types.InputPeerChat):
+            full = await client.invoke(functions.messages.GetFullChat(chat_id=peer.chat_id))
+        else:
+            return False
+        return getattr(full.full_chat, "call", None) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def mark_frozen(h: Helper):
     """Telegram restricts some accounts (FROZEN_METHOD_INVALID): they can't join voice chats. Stop using it for a while."""
     first = time.time() >= h.frozen_until
@@ -208,6 +237,10 @@ def _wire(calls):
             kind = type(update).__name__
             if "ended" in kind.lower() and hasattr(update, "chat_id"):
                 await _on_stream_end(update)
+            elif "participant" in kind.lower() and hasattr(update, "chat_id"):
+                from services import vc_alerts
+
+                await vc_alerts.on_event(update)
             elif kind == "ChatUpdate":
                 from pytgcalls.types import ChatUpdate
 
@@ -295,6 +328,9 @@ errors: list[tuple[float, int, str, str]] = []
 
 def _reset(chat_id: int):
     _fire("ended", chat_id)
+    from services import sleep
+
+    sleep.cancel(chat_id)
     manual_paused.discard(chat_id)
     auto_paused.discard(chat_id)
     muted.discard(chat_id)
@@ -628,7 +664,9 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
                 await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))  # another assistant
         except Exception as e:
             name = type(e).__name__
-            last_error[chat_id] = "frozen" if is_frozen_error(e) else "no_vc" if "NoActiveGroupCall" in name else "play"
+            last_error[chat_id] = "frozen" if is_frozen_error(e) else "no_vc" if is_no_vc_error(e) else "play"
+            if last_error[chat_id] == "play" and await vc_is_off(chat_id):
+                last_error[chat_id] = "no_vc"  # whatever the library called it: the group simply has no voice chat on
             if last_error[chat_id] == "play":  # was the assistant removed or banned while it was playing?
                 try:
                     state = await _member_state(chat_id, helper_for(chat_id))

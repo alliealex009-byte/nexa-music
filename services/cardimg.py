@@ -798,6 +798,128 @@ def render_queue_list(cover: bytes | None, now: tuple[str, str, str], upcoming: 
         return None
 
 
+def _pill(bg, x: int, y: int, text: str, acc, size: int = 28, filled: bool = False):
+    """A rounded label; returns its right edge."""
+    d = ImageDraw.Draw(bg)
+    f = _font(size, True)
+    w = int(_tl(d, text, font=f)) + 52
+    _shape(bg, "rr", (x, y, x + w, y + 56), fill=(tuple(acc) + (255,)) if filled else (255, 255, 255, 30),
+           outline=tuple(acc) + (230,), width=2, radius=28)
+    d = ImageDraw.Draw(bg)
+    _t(d, (x + 26, y + 10), text, font=f, fill=(20, 12, 14) if filled else "white")
+    return x + w
+
+
+def render_top(group: str, songs: list[tuple[str, int]], listeners: list[tuple[str, int]], total_songs: int,
+               total_text: str, people: int, days: int = 30, fallback: bytes | None = None) -> bytes | None:
+    """Group chart card: most played songs with bars, and the top listeners."""
+    if Image is None:
+        return None
+    try:
+        _, art = _canvas(None, fallback)
+        acc = _accent(art)
+        songs = songs[:8]
+        CW = 1200
+        rh = 84
+        CH = 250 + len(songs) * (rh + 12) + (150 if listeners else 40)
+        bg = _backdrop(art, (CW, CH), 135, acc)
+        bg = _glass(bg, (36, 36, CW - 36, CH - 36), 56, 12)
+        d = ImageDraw.Draw(bg)
+        _t(d, (90, 70), "TOP SONGS", font=_font(60, True), fill="white")
+        _shape(bg, "rr", (92, 146, 176, 152), fill=tuple(acc) + (255,), radius=3)
+        d = ImageDraw.Draw(bg)
+        g = _clean(group or "this group")
+        _t(d, (92, 166), f"{g[:34]} · last {days} days", font=_font(26, False, g), fill=(255, 255, 255, 170))
+        x = CW - 90
+        for label, filled in ((total_text, False), (f"{total_songs} plays", True)):
+            if not label:
+                continue
+            w = int(_tl(d, label, font=_font(28, True))) + 52
+            _pill(bg, x - w, 80, label, acc, 28, filled)
+            x -= w + 16
+        top = max([c for _, c in songs] or [1])
+        y = 232
+        for i, (title, count) in enumerate(songs, 1):
+            box = (80, y, CW - 80, y + rh)
+            first = i == 1
+            _shape(bg, "rr", box, fill=(tuple(acc) + (55,)) if first else (255, 255, 255, 24),
+                   outline=(tuple(acc) + (255,)) if first else (255, 255, 255, 60), width=3 if first else 2, radius=30)
+            bar_w = int((CW - 160 - 40) * count / top)
+            _shape(bg, "rr", (100, y + rh - 14, 100 + max(bar_w, 12), y + rh - 8), fill=tuple(acc) + (200 if first else 120,), radius=3)
+            medal = {1: (255, 205, 80), 2: (205, 210, 220), 3: (222, 150, 96)}.get(i)
+            _shape(bg, "ell", (100, y + 14, 152, y + 66), fill=(tuple(medal) + (255,)) if medal else (255, 255, 255, 40),
+                   outline=None if medal else (255, 255, 255, 120), width=2)
+            d = ImageDraw.Draw(bg)
+            nf = _font(28, True)
+            ns = str(i)
+            _t(d, (126 - _tl(d, ns, font=nf) / 2, y + 22), ns, font=nf, fill=(30, 20, 10) if medal else "white")
+            cnt = f"{count}x"
+            cf = _font(30, True)
+            cw_ = int(_tl(d, cnt, font=cf))
+            tl, tf = _fit_lines(d, title, CW - 80 - 190 - cw_ - 70, 32, min_size=22, max_lines=1)
+            _t(d, (176, y + 16), tl[0] if tl else "", font=tf, fill="white")
+            _t(d, (CW - 112 - cw_, y + 20), cnt, font=cf, fill=tuple(acc) + (255,))
+            y += rh + 12
+        if listeners:
+            d = ImageDraw.Draw(bg)
+            _t(d, (92, y + 10), "TOP LISTENERS", font=_font(22, True), fill=(255, 255, 255, 150))
+            cx = 92
+            for name, c in listeners[:3]:
+                label = f"{_clean(name)[:16]} · {c}"
+                cx = _pill(bg, cx, y + 52, label, acc, 26) + 14
+        return _jpeg(bg.convert("RGB"))
+    except Exception:
+        log.exception("render_top")
+        return None
+
+
+def render_wrapped(name: str, songs: int, minutes: int, favourites: list[tuple[str, int]],
+                   fallback: bytes | None = None) -> bytes | None:
+    """Personal 'wrapped' card: how much music a person brought, and their favourites."""
+    if Image is None:
+        return None
+    try:
+        _, art = _canvas(None, fallback)
+        acc = _accent(art)
+        favourites = favourites[:3]
+        CW, CH = 1200, 800 if favourites else 520
+        bg = _backdrop(art, (CW, CH), 135, acc)
+        bg = _glass(bg, (36, 36, CW - 36, CH - 36), 56, 12)
+        d = ImageDraw.Draw(bg)
+        _spaced(d, (92, 76), "YOUR MUSIC WRAPPED", _font(26, True), tuple(acc) + (255,), 6)
+        nm = _clean(name or "You")
+        tl, nf = _fit_lines(d, nm, CW - 184, 68, min_size=40, max_lines=1)
+        _t(d, (92, 120), tl[0] if tl else nm, font=nf, fill="white")
+        hrs = minutes // 60
+        tiles = [(str(songs), "SONGS REQUESTED"), (f"{hrs}h {minutes % 60}m" if hrs else f"{minutes} min", "MUSIC BROUGHT")]
+        tx, tw = 92, (CW - 184 - 24) // 2
+        for big, small in tiles:
+            _shape(bg, "rr", (tx, 230, tx + tw, 390), fill=tuple(acc) + (45,), outline=tuple(acc) + (230,), width=2, radius=36)
+            d = ImageDraw.Draw(bg)
+            bf = _font(72, True)
+            _t(d, (tx + 36, 244), big, font=bf, fill="white")
+            _spaced(d, (tx + 38, 338), small, _font(22, True), (255, 255, 255, 170), 4)
+            tx += tw + 24
+        if favourites:
+            d = ImageDraw.Draw(bg)
+            _t(d, (92, 424), "FAVOURITES", font=_font(24, True), fill=(255, 255, 255, 150))
+            y = 466
+            for i, (title, c) in enumerate(favourites, 1):
+                _shape(bg, "rr", (92, y, CW - 92, y + 74), fill=(255, 255, 255, 26), outline=(255, 255, 255, 70), width=2, radius=28)
+                d = ImageDraw.Draw(bg)
+                _t(d, (122, y + 16), str(i), font=_font(30, True), fill=tuple(acc) + (255,))
+                cnt = f"{c}x"
+                cw_ = int(_tl(d, cnt, font=_font(28, True)))
+                tl, tf = _fit_lines(d, title, CW - 184 - 100 - cw_, 30, min_size=22, max_lines=1)
+                _t(d, (176, y + 16), tl[0] if tl else "", font=tf, fill="white")
+                _t(d, (CW - 122 - cw_, y + 18), cnt, font=_font(28, True), fill=(255, 255, 255, 200))
+                y += 86
+        return _jpeg(bg.convert("RGB"))
+    except Exception:
+        log.exception("render_wrapped")
+        return None
+
+
 def render_ping(base: bytes | None, latency_ms: int, uptime: str, status: str = "ONLINE") -> bytes | None:
     if Image is None:
         return None

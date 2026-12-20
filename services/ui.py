@@ -170,6 +170,9 @@ async def send(chat_id: int, text: str, rows=None, *, reply_to: int | None = Non
         params.update(text=text, link_preview_options={"is_disabled": True})
     if reply_to:
         params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+    if (method == "sendPhoto" and photo and photo == config.WELCOME_IMAGE and chat_id > 0
+            and config.WELCOME_DM_SPOILER):
+        spoiler = True  # the welcome banner stays blurred in the bot's DM, wherever it is (re)sent
     if spoiler and method == "sendPhoto":
         params["has_spoiler"] = True  # the picture is blurred until someone taps it
     try:
@@ -225,6 +228,36 @@ async def edit(chat_id: int, message_id: int, text: str, rows=None, caption: boo
     except Exception as e:
         log.info("raw edit failed (%s); using fallback", e)
         await _fallback_edit(chat_id, message_id, text, rows, caption)
+
+
+async def edit_photo(chat_id: int, message_id: int, text: str, rows=None, *, photo: str | None = None,
+                     photo_bytes: bytes | None = None, spoiler: bool = True) -> bool:
+    """Replace the picture of a photo message (optionally blurred as a spoiler) together with its caption."""
+    files = None
+    if photo_bytes:
+        media_ref, files = "attach://pic", {"pic": ("card.jpg", photo_bytes, "image/jpeg")}
+    elif photo and os.path.exists(photo):
+        if photo in _photo_ids:
+            media_ref = _photo_ids[photo]
+        else:
+            with open(photo, "rb") as f:
+                media_ref, files = "attach://pic", {"pic": (os.path.basename(photo), f.read(), "image/jpeg")}
+    elif photo:
+        media_ref = photo
+    else:
+        return False
+    media = {"type": "photo", "media": media_ref, "caption": text, "parse_mode": "HTML", "has_spoiler": bool(spoiler)}
+    try:
+        await _post("editMessageMedia", {"chat_id": chat_id, "message_id": message_id, "media": media},
+                    rows if rows is not None else [], files)
+        return True
+    except botapi.BotApiError as e:
+        if "not modified" in e.description.lower():
+            return True
+        log.info("edit_photo failed (%s)", e)
+    except Exception as e:  # noqa: BLE001
+        log.info("edit_photo failed (%s)", e)
+    return False
 
 
 async def _fallback_edit(chat_id, message_id, text, rows, caption):

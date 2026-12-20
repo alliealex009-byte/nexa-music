@@ -195,6 +195,19 @@ def line_at(lines: list[tuple[float, str]], position: float) -> str:
     return current
 
 
+def window(lines: list[tuple[float, str]], position: float) -> tuple[str, str, str]:
+    """(previous, current, next) lyric lines around `position`, for the karaoke view. Missing ones are ''."""
+    idx = -1
+    for i, (ts, _) in enumerate(lines):
+        if ts > position:
+            break
+        idx = i
+    prev = lines[idx - 1][1] if idx >= 1 else ""
+    cur = lines[idx][1] if idx >= 0 else ""
+    nxt = lines[idx + 1][1] if idx + 1 < len(lines) else ""
+    return prev, cur, nxt
+
+
 async def find_synced(query: str, duration: int = 0) -> list[tuple[float, str]]:
     """Time-stamped lyrics for karaoke mode ([] if the database has none)."""
     if not clean_title(query):
