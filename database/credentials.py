@@ -31,6 +31,12 @@ async def list_helper_rows() -> list[tuple[int, str, str | None]]:
         return await cur.fetchall()
 
 
+async def set_helper_proxy(row_id: int, proxy: str | None) -> None:
+    async with connect() as db:
+        await db.execute("UPDATE helper_sessions SET proxy = ? WHERE id = ?", (proxy, row_id))
+        await db.commit()
+
+
 async def remove_helper_session(row_id: int) -> bool:
     async with connect() as db:
         cur = await db.execute("DELETE FROM helper_sessions WHERE id = ?", (row_id,))
