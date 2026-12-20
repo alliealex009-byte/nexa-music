@@ -60,7 +60,7 @@ async def message_is_privileged(client, message) -> bool:
 
 async def can_play(client, message, settings: dict) -> bool:
     mode = settings["play_mode"]
-    if mode == "everyone":
+    if mode in ("everyone", "approval"):  # approval: anyone may ask, an admin decides (see handlers.features)
         return True
     if mode == "admins":
         return await message_is_admin(client, message)
@@ -80,6 +80,8 @@ async def can_play_uid(client, chat_id: int, user_id: int, settings: dict) -> bo
     mode = settings["play_mode"]
     if mode == "everyone":
         return True
+    if mode == "approval":  # search-result buttons would skip the approval, so they are for admins here
+        return await is_privileged(client, chat_id, user_id)
     if mode == "admins":
         return await is_admin(client, chat_id, user_id)
     return await is_privileged(client, chat_id, user_id)
