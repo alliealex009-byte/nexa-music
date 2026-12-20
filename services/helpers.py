@@ -24,7 +24,7 @@ log = logging.getLogger("helpers")
 
 def tg_proxy_dict(url: str | None) -> dict | None:
     """Pyrogram proxy dict from socks5://user:pass@host:port (None = connect directly)."""
-    if not url or url == "-":
+    if not url or url == "-" or not config.HELPER_USE_PROXY:
         return None
     p = urlsplit(url)
     d = {"scheme": "http" if p.scheme.startswith("http") else p.scheme, "hostname": p.hostname, "port": p.port}
@@ -39,7 +39,9 @@ def in_use() -> set[str]:
 
 
 async def free_proxy() -> str | None:
-    """A healthy proxy no helper account uses yet (accounts never share an IP)."""
+    """A healthy proxy no helper account uses yet (accounts never share an IP). None when helper proxies are off."""
+    if not config.HELPER_USE_PROXY:
+        return None
     taken = in_use()
     if config.HELPER_PROXIES:
         taken |= {proxy_manager.normalize(x) for x in config.HELPER_PROXIES if x != "-"}
@@ -92,7 +94,7 @@ async def _start(session: str, source: str, db_id: int | None = None, proxy: str
         await client.stop()
         raise
     helper = player.add_helper(client, calls, source, db_id)
-    helper.proxy = proxy
+    helper.proxy = proxy if config.HELPER_USE_PROXY else None
     helper.platform = platform
     await player.helper_me(helper)
     return helper
@@ -159,7 +161,7 @@ async def add_from_owner(session: str) -> str:
     if session in existing:
         return "ℹ️ That session is already added."
     proxy = await free_proxy()
-    if proxy is None and config.HELPER_REQUIRE_PROXY:
+    if proxy is None and config.HELPER_USE_PROXY and config.HELPER_REQUIRE_PROXY:
         return ("❌ No free proxy for this account. Each helper account needs its <b>own</b> proxy (same country as the "
                 "account is best): add one in 🧦 Proxies first, then add the helper again.")
     try:
@@ -252,7 +254,7 @@ def overview() -> str:
         if h.id:
             who = f'<a href="tg://user?id={h.id}">{who}</a>'
         busy = player._load(h)
-        via = "🧊 FROZEN" if time.time() < h.frozen_until else "🧦 proxy" if h.proxy else "⚠️ no proxy"
+        via = "🧊 FROZEN" if time.time() < h.frozen_until else "🧦 proxy" if h.proxy else ("⚠️ no proxy" if config.HELPER_USE_PROXY else "direct")
         lines.append(f"{h.index}. <b>{h.name or expected_name(h.index)}</b> · <code>{who}</code> · {busy} group(s) · {via}{' · 🍎' if getattr(h, 'platform', '') == 'ios' else ''}"
                      f"{'' if h.source == 'env' else ' · panel'}")
     lines.append("\nOne helper can play in many groups at once; more helpers spread the load and avoid flood limits. "
@@ -283,7 +285,7 @@ async def login_begin(uid: int, phone: str) -> str:
     if len(player.helpers()) >= config.MAX_HELPERS:
         return "❌ Helper limit reached."
     proxy = await free_proxy()
-    if proxy is None and config.HELPER_REQUIRE_PROXY:
+    if proxy is None and config.HELPER_USE_PROXY and config.HELPER_REQUIRE_PROXY:
         return ("❌ No free proxy. Each helper account needs its <b>own</b> proxy: add one in 🧦 Proxies first.")
     phone = "+" + "".join(ch for ch in phone if ch.isdigit())
     counts = {"android": 0, "ios": 0}
@@ -353,6 +355,49 @@ async def _finish_login(uid: int) -> str:
         await _drop_login(uid)
     await asyncio.sleep(3)
     return await add_from_owner(session)
+
+
+async def fix_connections() -> str:
+    """Owner button: reconnect every helper. A helper whose proxy is dead gets a free healthy proxy; with none
+    left it connects directly (the server's own IP) so songs can play, and the owner is told."""
+    hs = list(player.helpers())
+    if not hs:
+        return "🤖 No helper accounts set up."
+
+    async def one(h):
+        label = f"#{h.index}"
+        proxy_ok = h.proxy is None or not config.HELPER_USE_PROXY or (await proxy_manager.check(h.proxy))[0]
+        new, note = (h.proxy if config.HELPER_USE_PROXY else None), ""
+        if not proxy_ok:
+            new = await free_proxy()
+            note = f"proxy was dead → {'new proxy ' + proxy_manager.mask(new) if new else '⚠️ connected directly (no healthy proxy left)'}"
+        else:
+            try:
+                await asyncio.wait_for(h.client.get_me(), 12)
+                return f"✅ {label} already fine"
+            except Exception:
+                note = "reconnected"
+        if not config.HELPER_USE_PROXY and h.proxy is not None:
+            note = "proxy switched off → direct"
+        try:
+            h.client.proxy = tg_proxy_dict(new)
+            if not config.HELPER_USE_PROXY:
+                note = note or "connected directly"
+            try:
+                await asyncio.wait_for(h.client.stop(), 20)
+            except Exception:
+                pass
+            await asyncio.wait_for(h.client.start(), 45)
+            await asyncio.wait_for(h.client.get_me(), 15)
+        except Exception as e:
+            return f"❌ {label} still not reachable ({type(e).__name__}) {note}"
+        h.proxy, h.healthy, h.fails = new, True, 0
+        if h.source == "db" and h.db_id:
+            await cred.set_helper_proxy(h.db_id, new)
+        return f"✅ {label} {note}"
+
+    lines = await asyncio.gather(*[one(h) for h in hs])
+    return "🔌 <b>Helper connections</b>\n" + "\n".join(lines)
 
 
 async def watchdog(interval: int = 45):

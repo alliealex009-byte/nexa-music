@@ -124,6 +124,19 @@ async def check_all() -> tuple[int, int]:
     rows = await cred.list_proxies()
     results = await asyncio.gather(*(check(url) for _, url, *_ in rows))
     alive = removed = 0
+    if len(rows) > 1 and not any(ok for ok, _ in results):
+        # every proxy failed in the same round: more likely a network blip or an expired plan than 16 separate deaths.
+        # Count the failure but never delete the whole pool in one go.
+        for (pid, url, *_), _r in zip(rows, results):
+            await cred.record_proxy_fail(pid)
+        log.warning("all %s proxies failed this round: keeping them", len(rows))
+        if _notify:
+            try:
+                await _notify(f"⚠️ <b>All {len(rows)} proxies failed their check.</b> I kept them (not deleted). "
+                              "If your proxy plan expired, add new ones in 🧦 Proxies.")
+            except Exception:
+                pass
+        return 0, 0
     for (pid, url, *_), (ok, ms) in zip(rows, results):
         if await _handle_result(pid, url, ok, ms):
             removed += 1
