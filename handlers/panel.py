@@ -59,7 +59,7 @@ async def render(page: str) -> tuple[str, list]:
     if page == "emoji":
         return ops.emoji_overview(), kb.emoji_menu(ui.emoji_ids())
     if page == "helpers":
-        return helpers.overview(), kb.helpers_menu(player.helpers(), len(player.helpers()) < config.MAX_HELPERS)
+        return helpers.overview(), kb.helpers_menu(player.helpers(), len(player.helpers()) < config.MAX_HELPERS, config.HELPER_USE_PROXY)
     if page == "backup":
         return mongo_backup.describe(), kb.backup_menu(mongo_backup.enabled())
     if page == "sp":
@@ -245,6 +245,16 @@ async def own_cb(client, q):
         if act == "check":
             await q.answer("Checking assistants…")
             return await ui.edit_cb(q, await helpers.check_all(), [[kb.BACK_HELPERS]])
+        if act == "px":
+            config.HELPER_USE_PROXY = not config.HELPER_USE_PROXY
+            await cred.set_kv("helper_proxy", "1" if config.HELPER_USE_PROXY else "0")
+            await q.answer("Helper proxies " + ("on" if config.HELPER_USE_PROXY else "off") + " — reconnecting helpers…")
+            text = await helpers.fix_connections()
+            return await ui.edit_cb(q, f"🧦 Helper proxies are now <b>{'ON' if config.HELPER_USE_PROXY else 'OFF'}</b>.\n\n" + text,
+                                    [[kb.BACK_HELPERS]])
+        if act == "fix":
+            await q.answer("Reconnecting helpers… (up to a minute)")
+            return await ui.edit_cb(q, await helpers.fix_connections(), [[kb.BACK_HELPERS]])
         if act == "brand":
             await q.answer("Updating profiles… (can take a minute)")
             report = await helpers.brand_all(force=True)
