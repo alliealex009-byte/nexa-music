@@ -2,7 +2,8 @@
 from services import i18n
 from services.ui import b
 
-PLAY_MODES = {"everyone": "👥 Everyone", "admins": "🛡 Admins only", "auth": "🔑 Admins + authorized"}
+PLAY_MODES = {"everyone": "👥 Everyone", "admins": "🛡 Admins only", "auth": "🔑 Admins + authorized",
+              "approval": "🕓 Needs approval"}
 TOGGLES = {
     "admin_only": ("🛡 Administrator mode", "admin"),
     "delete_commands": ("🧹 Delete commands", "delete"),
@@ -13,6 +14,7 @@ TOGGLES = {
     "lyrics": ("🎤 Lyrics", "lyrics"),
     "karaoke": ("🎶 Karaoke mode", "karaoke"),
     "welcome": ("👋 Welcome card", "admin"),
+    "vc_alerts": ("🎙 VC join/leave alerts", "admin"),
     "join_accept": ("🛂 Auto-accept verified join requests", "admin"),
 }
 
@@ -42,6 +44,7 @@ def hub(s: dict):
          _tog("Karaoke mode", "karaoke", s["karaoke"], "lyrics")],
         [_tog("Welcome card", "welcome", s["welcome"], "admin"),
          _tog("Auto-accept joins", "join_accept", s["join_accept"], "admin")],
+        [_tog("VC alerts", "vc_alerts", s["vc_alerts"], "admin")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
     return rows
