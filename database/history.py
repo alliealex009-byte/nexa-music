@@ -51,3 +51,12 @@ async def last_chat(chat_id: int):
     async with connect() as db:
         cur = await db.execute("SELECT title, url FROM plays WHERE chat_id=? ORDER BY id DESC LIMIT 1", (chat_id,))
         return await cur.fetchone()
+
+
+async def liked_chat(chat_id: int, days: int = 60, limit: int = 40):
+    """(title, url, duration) of this chat's songs, the most-played first - the group's own taste."""
+    async with connect() as db:
+        cur = await db.execute(
+            "SELECT title, url, MAX(duration), COUNT(*) c FROM plays WHERE chat_id=? AND ts>? AND url LIKE 'http%' "
+            "GROUP BY url ORDER BY c DESC, MAX(id) DESC LIMIT ?", (chat_id, int(time.time()) - days * 86400, limit))
+        return [(r[0], r[1], r[2] or 0) for r in await cur.fetchall()]
