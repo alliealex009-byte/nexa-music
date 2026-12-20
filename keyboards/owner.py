@@ -123,12 +123,15 @@ def confirm_broadcast(target: str, users: int, groups: int):
 
 
 
-def helpers_menu(helpers, can_add: bool):
+def helpers_menu(helpers, can_add: bool, use_proxy: bool = False):
     rows = []
     if can_add:
         rows.append([b("📱 Add by phone number", "own:h:phone", style="success"),
                      b("🔑 Add session string", "own:h:add", style="primary")])
-    rows.append([b("🔎 Check helpers", "own:h:check", style="success")])
+    rows.append([b("🔎 Check helpers", "own:h:check", style="success"),
+                 b("🔌 Fix connections", "own:h:fix", style="primary")])
+    rows.append([b("🧦 Helper proxies: ON ✅ (tap to turn off)" if use_proxy else "🧦 Helper proxies: OFF (tap to turn on)",
+                   "own:h:px", style="primary")])
     rows.append([b("🎨 Set names/bio/photo (slow & careful)", "own:h:brand", style="primary")])
     prof = [b(f"👤 #{h.index} profile", url=f"tg://user?id={h.id}") for h in helpers if getattr(h, "id", 0)]
     for i in range(0, len(prof), 2):
