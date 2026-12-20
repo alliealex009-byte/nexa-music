@@ -52,13 +52,13 @@ def progress_bar(position: int, duration: int, width: int = BAR_WIDTH) -> str:
     return f"{fmt_clock(position)} {track} {fmt_clock(duration)}"
 
 
-def button_bar(position: int, duration: int, width: int = 8) -> str:
-    """'0:19 ▬▬▭▭▭▭▭▭ 3:04' for the progress button."""
+def button_bar(position: int, duration: int, width: int = 10) -> str:
+    """'0:19 ━♫┈┈┈┈┈┈┈┈ 3:04' for the progress button: a note travels along the line."""
     if not duration:
         return f"🔴 LIVE  {fmt_clock(position)}"
     position = max(0, min(position, duration))
-    filled = min(width, int(position / duration * width))
-    return f"{fmt_clock(position)} {'▬' * filled}{'▭' * (width - filled)} {fmt_clock(duration)}"
+    knob = min(width - 1, int(position / duration * width))
+    return f"{fmt_clock(position)} {'━' * knob}♫{'┈' * (width - 1 - knob)} {fmt_clock(duration)}"
 
 
 def thumbnail_for(track: Track) -> str:
