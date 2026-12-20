@@ -21,23 +21,12 @@ def welcome_text(name: str, proxy_active: bool = False) -> str:
     lines = [
         f"{ui.em('music', '⚡')} <b>ʜᴇʟʟᴏ {name}!</b>",
         "",
-        f"<blockquote><b>🎵 {bot_name}</b>\nᴛʜᴇ ꜰᴀsᴛᴇsᴛ ᴡᴀʏ ᴛᴏ sᴛʀᴇᴀᴍ ᴍᴜsɪᴄ ɪɴ ᴛᴇʟᴇɢʀᴀᴍ ᴠᴏɪᴄᴇ ᴄʜᴀᴛs</blockquote>",
-        "",
-        "🚫 <b>Always ads-free</b> · no promotion · clean UI",
-        "⚡ <b>Blazing-fast</b> audio &amp; video streaming",
-        "💿 <b>YouTube · Spotify · Apple Music · SoundCloud · JioSaavn</b>",
-        "🎤 Lyrics · ♾ Autoplay · 🔀 Mix · 🎧 Playlists",
-        "🛡 Copyright-free streaming · pauses when the voice chat is empty",
+        f"🎵 <b>{bot_name}</b> · stream music in Telegram voice chats",
+        "🚫 Ads-free · ⚡ Fast · 💿 YouTube · Spotify · Apple Music · JioSaavn",
+        "🎤 Lyrics · ♾ Autoplay · 🎧 Playlists",
     ]
     if proxy_active:
         lines.append("🟢 <b>Proxy bypass:</b> active")
-    contacts = []
-    if config.SUPPORT_GROUP:
-        contacts.append(f"💬 Support: @{html.escape(config.SUPPORT_GROUP)}")
-    if config.UPDATES_CHANNEL:
-        contacts.append(f"📢 Updates: @{html.escape(config.UPDATES_CHANNEL)}")
-    if contacts:
-        lines += ["", "<blockquote expandable>" + "\n".join(contacts) + "</blockquote>"]
     lines += ["", "👇 <b>Tap a button below, or add me to a group and hit</b> /play"]
     return "\n".join(lines)
 
@@ -51,7 +40,8 @@ async def welcome_async(name: str) -> str:
 async def send_welcome(message: Message, name: str):
     is_owner = bool(message.from_user and message.from_user.id == config.OWNER_ID)
     await ui.reply(message, await welcome_async(name), main_menu(ui.bot_username, is_owner),
-                   photo=config.WELCOME_IMAGE or None, sticky=True)
+                   photo=config.WELCOME_IMAGE or None, sticky=True,
+                   spoiler=config.WELCOME_DM_SPOILER and message.chat.type == ChatType.PRIVATE)
 
 
 async def show_home(q):
