@@ -109,6 +109,11 @@ async def main():
     _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
     if _sf is not None:
         config.SAAVN_FIRST = _sf == "1"
+    _hp = await _cred.get_kv("helper_proxy")  # owner-panel switch for helper proxies
+    if _hp in ("0", "1"):
+        config.HELPER_USE_PROXY = _hp == "1"
+    if assistant is not None:
+        assistant.proxy = tg_proxy_dict(_main_proxy)  # re-read now that the switch is known
     _sp = await _cred.get_kv("saavn_proxy")  # set from the owner panel, wins over .env
     if _sp is not None:
         config.SAAVN_PROXY = _sp
@@ -123,7 +128,7 @@ async def main():
     ui.setup(bot, me.username or "")
     player.setup(bot, assistant, calls)
     if assistant is not None:
-        player.helpers()[0].proxy = _main_proxy
+        player.helpers()[0].proxy = _main_proxy if config.HELPER_USE_PROXY else None
         await player.assistant_info()
     problems = await helpers.start_extra()
     for _h in player.helpers():
