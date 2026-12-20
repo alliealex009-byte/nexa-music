@@ -54,10 +54,11 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.67"
+VERSION = "6.70"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
+ENDED_SPOILER = _bool("ENDED_SPOILER", True)  # blur the picture of a finished / stopped now-playing card
 WELCOME_DM_SPOILER = _bool("WELCOME_DM_SPOILER", True)  # blur the banner in the bot's welcome DM until tapped
 WELCOME_SPOILER = _bool("WELCOME_SPOILER", True)  # blur the new-member welcome picture until tapped
 WELCOME_IMAGE = _str("WELCOME_IMAGE") or (DEFAULT_BANNER if os.path.exists(DEFAULT_BANNER) else "")  # URL, file_id or local path
@@ -82,7 +83,7 @@ SAAVN_FALLBACK = _bool("SAAVN_FALLBACK", True)  # try JioSaavn when YouTube fail
 # --- Lyrics (community database, no key needed)
 IMAGE_UPDATE_SECONDS = float(os.getenv("IMAGE_UPDATE_SECONDS", "10"))  # re-render the timer in the card image (default 0 = off)
 LIVE_UPDATE_SECONDS = float(os.getenv("LIVE_UPDATE_SECONDS", "7"))  # now-playing progress refresh
-KARAOKE_UPDATE_SECONDS = float(os.getenv("KARAOKE_UPDATE_SECONDS", "4"))
+KARAOKE_UPDATE_SECONDS = float(os.getenv("KARAOKE_UPDATE_SECONDS", "3"))
 SEARCH_TIMEOUT = int(os.getenv("SEARCH_TIMEOUT", "45"))  # seconds before a stuck search gives up
 LYRICS_API_BASE = os.getenv("LYRICS_API_BASE", "https://lrclib.net/api").rstrip("/")
 
