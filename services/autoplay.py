@@ -9,6 +9,7 @@ from utils.versions import same_song, song_key
 BATCH = 5
 
 
+CACHED_FROM_TASTE = 2  # at most this many cached favourites per batch, so it is not just the same few songs
 MIN_SECONDS = 90  # clips shorter than this (Shorts / reels / "lyrics" edits) are not songs
 
 
@@ -52,6 +53,27 @@ async def _from_youtube(last: Track) -> list[Track]:
     return await music_search.related(last, BATCH * 3)
 
 
+def _is_cached(t: Track, video: bool) -> bool:
+    from services import audio_provider
+    return t.source == "youtube" and bool(audio_provider.cached_path(t.url, video))
+
+
+async def _from_cache(chat_id: int, last: Track) -> list[Track]:
+    """Songs this group played before that are still on disk: they start at once and cost no download."""
+    from database import history
+
+    try:
+        rows = await history.liked_chat(chat_id)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for title, url, dur in rows:
+        t = Track(title=title, url=url, duration=dur, source="youtube", video=last.video)
+        if _is_cached(t, last.video):
+            out.append(t)
+    return out
+
+
 async def pick(chat_id: int, last: Track) -> list[Track]:
     seen_urls = queue_manager.played_recently(chat_id) | {last.url}
     seen_keys = [song_key(last.title), *queue_manager.played_keys(chat_id)]
@@ -67,6 +89,12 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
         for src in a:
             if i < len(src):
                 order.append(src[i])
+    # cached songs first: related ones the YouTube/JioSaavn radio suggested, then a couple of the group's own
+    # favourites that are still cached; everything else keeps the alternating order
+    rel_cached = [t for t in order if _is_cached(t, last.video)]
+    taste = (await _from_cache(chat_id, last))[:CACHED_FROM_TASTE * 3]
+    ordered_rest = [t for t in order if t not in rel_cached]
+    order = rel_cached + taste[:CACHED_FROM_TASTE] + ordered_rest + taste[CACHED_FROM_TASTE:]
     fresh: list[Track] = []
     for t in order:
         key = song_key(t.title)

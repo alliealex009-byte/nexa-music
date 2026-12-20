@@ -408,6 +408,25 @@ def _fit_lines(draw, text: str, max_w: int, size: int, min_size: int = 30, max_l
     return lines, f
 
 
+def _fit_box(draw, text: str, max_w: int, max_h: int, size: int, min_size: int = 30, bold: bool = True):
+    """(lines, font, height): the biggest title that fits a box of max_w x max_h, so it can never run into what is below."""
+    text = _clean(text)
+    s = size
+    while s >= min_size:
+        f = _font(s, bold, text)
+        lines = _wrap(draw, text, f, max_w)
+        if len(lines) * int(s * 1.22) <= max_h:
+            return lines, f, len(lines) * int(s * 1.22)
+        s -= 2
+    f = _font(min_size, bold, text)
+    n = max(1, max_h // int(min_size * 1.22))
+    lines = _wrap(draw, text, f, max_w)[:n]
+    while lines and _tl(draw, lines[-1] + "…", font=f) > max_w and len(lines[-1]) > 1:
+        lines[-1] = lines[-1][:-1]
+    lines[-1] = lines[-1].rstrip() + "…"
+    return lines, f, len(lines) * int(min_size * 1.22)
+
+
 def _clock(sec: int) -> str:
     sec = max(0, int(sec))
     h, rem = divmod(sec, 3600)
@@ -461,35 +480,76 @@ def _canvas(cover_bytes: bytes | None, fallback_bytes: bytes | None = None):
 
 def render_player(cover: bytes | None, title: str, subtitle: str, duration: int, paused: bool = False,
                   fallback: bytes | None = None, position: int = 0) -> bytes | None:
-    """The 'Streaming in VC' card: blurred backdrop, big cover, title, who asked, and a progress bar."""
+    """The 'now playing' card: glass panel, the song's own accent colour, big cover, progress, controls."""
     if Image is None:
         return None
     try:
-        bg, art = _canvas(cover, fallback)
+        _, art = _canvas(cover, fallback)
+        acc = _accent(art)
+        bg = _backdrop(art, (W, H), 125, acc)
+        bg = _glass(bg, (60, 60, W - 60, H - 90), 56, 14)
+        _cover_tile(bg, art, 110, 120, 440, 40)
+        x0, x1 = 620, 1170
         d = ImageDraw.Draw(bg)
-        bg.paste(_rounded(art, 520, 36), (90, 100), _rounded(art, 520, 36))
-        x = 680
-        _t(d, (x, 130), "PAUSED" if paused else "NOW STREAMING", font=_font(30, True), fill=ACCENT)
-        lines, f = _fit_lines(d, title, W - x - 70, 64, min_size=36, max_lines=3)
-        ty = 180
+        f = _font(24, True)
+        label = "PAUSED" if paused else "NOW PLAYING"
+        tw = _spaced_w(d, label, f, 4)
+        _shape(bg, "rr", (x0, 112, x0 + tw + 78, 160), fill=acc + (40,), outline=acc + (220,), width=2, radius=24)
+        _shape(bg, "ell", (x0 + 20, 130, x0 + 34, 144), fill=acc + (255,))
+        d = ImageDraw.Draw(bg)
+        _spaced(d, (x0 + 48, 122), label, f, (255, 255, 255), 4)
+        _equalizer(bg, x1 - 62, 114, acc, (10, 10, 10, 10, 10) if paused else (18, 34, 24, 40, 20))
+        d = ImageDraw.Draw(bg)
+        lines, tf, th = _fit_box(d, title, x1 - x0, 140, 52, min_size=30)
+        ty = 188
         for ln in lines:
-            _t(d, (x, ty), ln, font=f, fill="white")
-            ty += int(f.size * 1.22)
-        s, sf = _fit_text(d, subtitle, _font, W - x - 70, 34, bold=False, min_size=24)
-        _t(d, (x, max(280, ty + 14)), s, font=sf, fill=(200, 200, 210))
-        by = 470
-        bar_w = W - 70 - x
+            _t(d, (x0, ty), ln, font=tf, fill="white")
+            ty += int(tf.size * 1.22)
+        sub = _clean(subtitle)
+        sf = _font(28, False, sub)
+        while _tl(d, sub, font=sf) > x1 - x0 and len(sub) > 8:
+            sub = sub[:-2].rstrip() + "…"
+        _t(d, (x0, ty + 4), sub, font=sf, fill=(255, 255, 255, 175))
+        py = 398
         frac = min(1.0, max(0.0, position / duration)) if duration else 0.0
-        fill = max(14, int(bar_w * frac))
-        d.rounded_rectangle((x, by, W - 70, by + 10), 5, fill=(110, 110, 125))
-        d.rounded_rectangle((x, by, x + fill, by + 10), 5, fill=ACCENT)
-        d.ellipse((x + fill - 9, by - 9, x + fill + 9, by + 19), fill="white")
-        _t(d, (x, by + 30), _clock(position), font=_font(28), fill=(220, 220, 230))
-        end = _clock(duration) if duration else "LIVE"
-        _t(d, (W - 70 - _tl(d, end, font=_font(28)), by + 30), end, font=_font(28), fill=(220, 220, 230))
-        d.rounded_rectangle((x, 586, x + 8, 640), 4, fill=ACCENT)
-        _t(d, (x + 24, 584), "RIA MUSIC", font=_font(46, True), fill=(255, 255, 255))
-        return _jpeg(bg)
+        _shape(bg, "rr", (x0, py, x1, py + 10), fill=(255, 255, 255, 60), radius=5)
+        fx = x0 + max(12, int((x1 - x0) * frac))
+        _shape(bg, "rr", (x0, py, fx, py + 10), fill=acc + (255,), radius=5)
+        _shape(bg, "ell", (fx - 22, py - 17, fx + 22, py + 27), fill=acc + (70,))
+        _shape(bg, "ell", (fx - 11, py - 6, fx + 11, py + 16), fill=(255, 255, 255, 255))
+        d = ImageDraw.Draw(bg)
+        cf = _font(24, True)
+        _t(d, (x0, py + 24), _clock(position), font=cf, fill=(255, 255, 255, 200))
+        end = ("-" + _clock(max(0, duration - position))) if duration else "LIVE"
+        _t(d, (x1 - _tl(d, end, font=cf), py + 24), end, font=cf, fill=(255, 255, 255, 200))
+        cx, cy = (x0 + x1) // 2, 535
+        _shape(bg, "ell", (cx - 46, cy - 46, cx + 46, cy + 46), fill=acc + (255,))
+        d = ImageDraw.Draw(bg)
+        dark = (20, 12, 14, 255)
+        if paused:
+            d.polygon([(cx - 14, cy - 24), (cx - 14, cy + 24), (cx + 24, cy)], fill=dark)
+        else:
+            d.rounded_rectangle((cx - 17, cy - 22, cx - 5, cy + 22), 4, fill=dark)
+            d.rounded_rectangle((cx + 5, cy - 22, cx + 17, cy + 22), 4, fill=dark)
+        for sgn in (-1, 1):
+            bx = cx + sgn * 150
+            if sgn < 0:
+                d.polygon([(bx + 18, cy - 24), (bx + 18, cy + 24), (bx - 12, cy)], fill="white")
+                d.polygon([(bx - 8, cy - 24), (bx - 8, cy + 24), (bx - 38, cy)], fill="white")
+            else:
+                d.polygon([(bx - 18, cy - 24), (bx - 18, cy + 24), (bx + 12, cy)], fill="white")
+                d.polygon([(bx + 8, cy - 24), (bx + 8, cy + 24), (bx + 38, cy)], fill="white")
+        d = ImageDraw.Draw(bg)
+        f = _font(24, True)
+        word = "RIA MUSIC"
+        ww = _spaced_w(d, word, f, 8)
+        bx = (W - ww) / 2
+        _spaced(d, (bx, 664), word, f, (255, 255, 255, 235), 8)
+        for sx, ex in ((90, bx - 40), (bx + ww + 40, W - 90)):
+            _shape(bg, "rr", (sx, 676, ex, 678), fill=acc + (150,), radius=1)
+        _shape(bg, "ell", (bx - 26, 671, bx - 16, 681), fill=acc + (255,))
+        _shape(bg, "ell", (bx + ww + 16, 671, bx + ww + 26, 681), fill=acc + (255,))
+        return _jpeg(bg.convert("RGB"))
     except Exception:
         log.exception("render_player")
         return None
@@ -519,6 +579,83 @@ def _glass(base, box, radius: int, tint: int = 40):
     return base
 
 
+
+# ---------------------------------------------------------------- accent-colour helpers for the player / queue cards
+def _accent(img) -> tuple:
+    """The cover's own main colour (bright and saturated enough for text-sized shapes)."""
+    import colorsys
+    try:
+        sm = img.resize((48, 48)).convert("RGB")
+        px = list(sm.tobytes()) if hasattr(sm, "tobytes") else []
+        tot = 0.0
+        acc = [0.0, 0.0, 0.0]
+        for i in range(0, len(px), 3):
+            r, g, b = px[i], px[i + 1], px[i + 2]
+            h, sat, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            w = (sat ** 1.5) * v
+            acc[0] += r * w
+            acc[1] += g * w
+            acc[2] += b * w
+            tot += w
+        if not tot:
+            return (255, 90, 110)
+        r, g, b = (c / tot / 255 for c in acc)
+        h, sat, v = colorsys.rgb_to_hsv(r, g, b)
+        r, g, b = colorsys.hsv_to_rgb(h, max(0.55, min(sat * 1.2, 0.9)), 1.0)
+        return (int(r * 255), int(g * 255), int(b * 255))
+    except Exception:  # noqa: BLE001
+        return (255, 90, 110)
+
+
+def _shape(base, kind: str, box, fill=None, outline=None, width: int = 2, radius: int = 0):
+    """Draw a (semi-transparent) rounded rectangle or ellipse onto an RGBA image."""
+    lay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    if kind == "rr":
+        d.rounded_rectangle(box, radius, fill=fill, outline=outline, width=width)
+    else:
+        d.ellipse(box, fill=fill, outline=outline, width=width)
+    base.alpha_composite(lay)
+
+
+def _spaced(d, xy, text: str, font, fill, gap: int = 6):
+    x, y = xy
+    for ch in text:
+        d.text((x, y), ch, font=font, fill=fill)
+        x += d.textlength(ch, font=font) + gap
+    return x
+
+
+def _spaced_w(d, text: str, font, gap: int = 6) -> float:
+    return sum(d.textlength(ch, font=font) + gap for ch in text) - gap if text else 0
+
+
+def _equalizer(base, x: int, y: int, acc, heights=(18, 34, 24, 40, 20), w: int = 7):
+    for i, hh in enumerate(heights):
+        _shape(base, "rr", (x + i * (w + 5), y + 40 - hh, x + i * (w + 5) + w, y + 40), fill=tuple(acc) + (255,), radius=3)
+
+
+def _backdrop(art, size, dark: int, acc):
+    w, h = size
+    bg = art.convert("RGB").resize((max(w, h), max(w, h))).crop((0, 0, w, h)).filter(ImageFilter.GaussianBlur(50))
+    bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
+    bg.alpha_composite(Image.new("RGBA", size, (0, 0, 0, dark)))
+    lay = Image.new("RGBA", size, (0, 0, 0, 0))
+    cx, cy = int(w * .15), int(h * .95)
+    ImageDraw.Draw(lay).ellipse((cx - 420, cy - 220, cx + 420, cy + 220), fill=tuple(acc) + (95,))
+    bg.alpha_composite(lay.filter(ImageFilter.GaussianBlur(90)))
+    return bg
+
+
+def _cover_tile(base, art, x: int, y: int, size: int, radius: int):
+    sh = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((x + 14, y + 40, x + size - 14, y + size + 34), radius, fill=(0, 0, 0, 170))
+    base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(34)))
+    m = _rounded(art, size, radius)
+    base.paste(m, (x, y), m)
+    _shape(base, "rr", (x, y, x + size, y + size), outline=(255, 255, 255, 90), width=2, radius=radius)
+
+
 def render_queue(cover: bytes | None, title: str, requested_by: str, number: int, in_line: int, starts_in: str,
                  fallback: bytes | None = None) -> bytes | None:
     """'Queued #NN' card in the liquid-glass style: the song's own cover, blurred, behind glass panels."""
@@ -536,11 +673,13 @@ def render_queue(cover: bytes | None, title: str, requested_by: str, number: int
         x = 530
         tag = f"#{number:02d}  QUEUED"
         tw = int(_tl(d, tag, font=_font(26, True)))
+        acc = _accent(art)
         bg = _glass(bg, (x, 140, x + tw + 56, 196), 28, 50)
+        _shape(bg, "rr", (x, 140, x + tw + 56, 196), outline=acc + (230,), width=2, radius=28)
         d = ImageDraw.Draw(bg)
         _t(d, (x + 26, 148), tag, font=_font(26, True), fill="white")
-        lines, f = _fit_lines(d, title, W - x - 130, 60, min_size=34, max_lines=3)
-        ty = 215
+        lines, f, th = _fit_box(d, title, W - x - 130, 150, 60, min_size=32)  # title never reaches the lines below
+        ty = 212
         for ln in lines:
             _t(d, (x, ty), ln, font=f, fill="white")
             ty += int(f.size * 1.22)
@@ -548,12 +687,13 @@ def render_queue(cover: bytes | None, title: str, requested_by: str, number: int
         bf = _font(30, False, by)
         while _tl(d, by, font=bf) > W - x - 130 and len(by) > 12:
             by = by[:-2].rstrip() + "…"
-        _t(d, (x, max(305, ty + 10)), by, font=bf, fill=(255, 255, 255, 215))
+        _t(d, (x, min(max(300, ty + 8), 372)), by, font=bf, fill=(255, 255, 255, 215))
         left, right = f"{in_line} in line", f"starts in {str(starts_in).lower()}"
         pf = _font(32, True)
         lw, rw = int(_tl(d, left, font=pf)) + 60, int(_tl(d, right, font=pf)) + 60
         bg = _glass(bg, (x, 420, x + lw, 490), 35, 46)
         bg = _glass(bg, (x + lw + 20, 420, x + lw + 20 + rw, 490), 35, 46)
+        _shape(bg, "rr", (x, 420, x + lw, 490), outline=acc + (200,), width=2, radius=35)
         d = ImageDraw.Draw(bg)
         _t(d, (x + 30, 435), left, font=pf, fill="white")
         _t(d, (x + lw + 50, 435), right, font=pf, fill="white")
@@ -566,57 +706,92 @@ def render_queue(cover: bytes | None, title: str, requested_by: str, number: int
 
 def render_queue_list(cover: bytes | None, now: tuple[str, str, str], upcoming: list[tuple[str, str, str]],
                       total_text: str = "", fallback: bytes | None = None) -> bytes | None:
-    """Queue card (liquid glass): the playing song + up to 7 next ones, one per row, each with who requested it and
-    its length. now / upcoming items are (title, requested_by, length_text). Taller with more songs, '+N more' after 7."""
+    """Queue card: 'UP NEXT' with the song's accent colour; the playing song highlighted, then up to 7 next ones.
+    now / upcoming items are (title, requested_by, length_text). Taller with more songs, '+N more' after 7."""
     if Image is None:
         return None
     try:
         _, art = _canvas(cover, fallback)
+        acc = _accent(art)
         shown = upcoming[:7]
         more = max(0, len(upcoming) - 7)
-        rows = [("NOW", *now)] + [(f"{i:02d}", *u) for i, u in enumerate(shown, 2)]
-        CW, CH = 1280, 150 + len(rows) * 124 + (148 if more else 48)
-        bg = art.convert("RGB").resize((CW, CW)).crop((0, 0, CW, min(CH, CW))).filter(ImageFilter.GaussianBlur(44))
-        if CH > CW:
-            bg = bg.resize((CW, CH))
-        bg = ImageEnhance.Color(bg).enhance(1.5).convert("RGBA")
-        bg = _glass(bg, (50, 40, CW - 50, CH - 40), 54, 30)
+        rows = [("now", *now)] + [("q", *u) for u in shown]
+        CW = 1200
+        CH = 226 + len(rows) * 114 + (96 if more else 30) + 50
+        bg = _backdrop(art, (CW, CH), 135, acc)
+        bg = _glass(bg, (36, 36, CW - 36, CH - 36), 56, 12)
         d = ImageDraw.Draw(bg)
-        _t(d, (100, 66), "QUEUE", font=_font(46, True), fill="white")
-        _t(d, (300, 82), "RIA MUSIC", font=_font(28, True), fill=(255, 255, 255, 200))
-        info = f"{len(upcoming) + 1} song{'s' if upcoming else ''}" + (f"  |  {total_text}" if total_text else "")
-        _t(d, (CW - 100 - _tl(d, info, font=_font(30)), 76), info, font=_font(30), fill=(255, 255, 255, 225))
-        y = 150
-        for tag, title, by, dur in rows:
-            hot = tag == "NOW"
-            bg = _glass(bg, (90, y, CW - 90, y + 110), 32, 70 if hot else 30)
-            d = ImageDraw.Draw(bg)
-            if hot:
-                m = _rounded(art, 74, 16)
-                bg.paste(m, (110, y + 18), m)
+        _t(d, (90, 76), "UP NEXT", font=_font(60, True), fill="white")
+        _shape(bg, "rr", (92, 150, 176, 156), fill=acc + (255,), radius=3)
+        d = ImageDraw.Draw(bg)
+        _t(d, (92, 170), "RIA MUSIC", font=_font(22, True), fill=(255, 255, 255, 150))
+        pf = _font(28, True)
+        t1 = f"{len(upcoming)} in line"
+        t2 = total_text or ""
+        w1 = int(_tl(d, t1, font=pf)) + 52
+        w2 = int(_tl(d, t2, font=pf)) + 52 if t2 else 0
+        x2 = CW - 90 - w2
+        x1 = (x2 - 16 if t2 else CW - 90) - w1
+        _shape(bg, "rr", (x1, 84, x1 + w1, 140), fill=acc + (40,), outline=acc + (230,), width=2, radius=28)
+        if t2:
+            _shape(bg, "rr", (x2, 84, x2 + w2, 140), fill=(255, 255, 255, 30), outline=(255, 255, 255, 120), width=2, radius=28)
+        d = ImageDraw.Draw(bg)
+        _t(d, (x1 + 26, 94), t1, font=pf, fill="white")
+        if t2:
+            _t(d, (x2 + 26, 94), t2, font=pf, fill="white")
+        y = 226
+        rh = 100
+        for i, (kind, title, by, dur) in enumerate(rows):
+            box = (80, y, CW - 80, y + rh)
+            if kind == "now":
+                _shape(bg, "rr", box, fill=acc + (60,), outline=acc + (255,), width=3, radius=34)
             else:
-                ov = Image.new("RGBA", bg.size, (0, 0, 0, 0))
-                ImageDraw.Draw(ov).ellipse((110, y + 18, 184, y + 92), fill=(255, 255, 255, 60), outline=(255, 255, 255, 150), width=2)
-                bg = Image.alpha_composite(bg, ov)
+                _shape(bg, "rr", box, fill=(255, 255, 255, 26), outline=(255, 255, 255, 70), width=2, radius=34)
             d = ImageDraw.Draw(bg)
-            if not hot:
-                nf = _font(30, True)
-                _t(d, (147 - _tl(d, tag, font=nf) / 2, y + 36), tag, font=nf, fill="white")
-            label = ("NOW PLAYING" if hot else f"UP NEXT #{tag}") + (f"   ·   {dur}" if dur else "")
-            _t(d, (210, y + 14), label, font=_font(22, True), fill=(255, 255, 255, 215))
+            bx = 104
+            if kind == "now":
+                _shape(bg, "ell", (bx, y + 22, bx + 56, y + 78), fill=acc + (255,))
+                d = ImageDraw.Draw(bg)
+                for k, hh in enumerate((14, 26, 18)):
+                    cy = y + 50
+                    d.rounded_rectangle((bx + 15 + k * 11, cy - hh // 2, bx + 21 + k * 11, cy + hh // 2), 2, fill=(20, 12, 14, 255))
+                m = _rounded(art, 76, 20)
+                bg.paste(m, (180, y + 12), m)
+                tx = 280
+            else:
+                _shape(bg, "ell", (bx, y + 22, bx + 56, y + 78), fill=(255, 255, 255, 40), outline=(255, 255, 255, 120), width=2)
+                d = ImageDraw.Draw(bg)
+                num = str(i + 1)
+                nf = _font(28, True)
+                _t(d, (bx + 28 - _tl(d, num, font=nf) / 2, y + 33), num, font=nf, fill="white")
+                tx = 190
+            d = ImageDraw.Draw(bg)
+            tag_w = 0
+            if kind == "now":
+                tf2 = _font(19, True)
+                tag_w = int(_spaced_w(d, "NOW PLAYING", tf2, 3)) + 36
+            dur_w = int(_tl(d, dur, font=_font(30, True))) + 40 if dur else 40
+            maxw = CW - 80 - dur_w - tx - tag_w - 30
+            tl, f3 = _fit_lines(d, title, maxw, 32, min_size=24, max_lines=1)
+            _t(d, (tx, y + 12), (tl[0] if tl else ""), font=f3, fill="white")
             rb = _clean(by or "—")
-            rf = _font(28, True, rb)
-            while _tl(d, rb, font=rf) > 250 and len(rb) > 4:
+            rf = _font(24, False, rb)
+            while _tl(d, f"Requested by {rb}", font=rf) > maxw and len(rb) > 4:
                 rb = rb[:-2].rstrip() + "…"
-            sf = _font(20, False)
-            _t(d, (CW - 120 - _tl(d, "requested by", font=sf), y + 20), "requested by", font=sf, fill=(255, 255, 255, 170))
-            _t(d, (CW - 120 - _tl(d, rb, font=rf), y + 50), rb, font=rf, fill="white")
-            t, f = _fit_text(d, title, _font, CW - 210 - 120 - 290, 34, min_size=24)
-            _t(d, (210, y + 46), t, font=f, fill="white")
-            y += 124
+            _t(d, (tx, y + 52), f"Requested by {rb}", font=rf, fill=(255, 255, 255, 160))
+            if dur:
+                _t(d, (CW - 110 - _tl(d, dur, font=_font(30, True)), y + 33), dur, font=_font(30, True), fill=(255, 255, 255, 230))
+            if tag_w:
+                tx2 = CW - 80 - dur_w - tag_w - 10
+                _shape(bg, "rr", (tx2, y + 18, tx2 + tag_w, y + 52), fill=acc + (255,), radius=17)
+                d = ImageDraw.Draw(bg)
+                _spaced(d, (tx2 + 18, y + 22), "NOW PLAYING", tf2, (20, 12, 14), 3)
+                _shape(bg, "rr", (180, y + rh - 14, CW - 110, y + rh - 9), fill=(255, 255, 255, 50), radius=3)
+            y += rh + 14
         if more:
+            d = ImageDraw.Draw(bg)
             tx = f"+{more} more in the queue"
-            _t(d, (CW / 2 - _tl(d, tx, font=_font(30, True)) / 2, CH - 100), tx, font=_font(30, True), fill=(255, 255, 255, 230))
+            _t(d, (CW / 2 - _tl(d, tx, font=_font(30, True)) / 2, y + 10), tx, font=_font(30, True), fill=(255, 255, 255, 230))
         return _jpeg(bg.convert("RGB"))
     except Exception:
         log.exception("render_queue_list")
