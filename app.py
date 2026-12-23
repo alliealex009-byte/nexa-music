@@ -6,7 +6,7 @@ from pytgcalls import PyTgCalls
 
 import config
 from database import init_db
-from services import alerts, audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, ui, vc_monitor
+from services import alerts, audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, searchapi, ui, vc_monitor
 from services.recovery import start_watchdog
 from utils.logging_config import setup_logging
 
@@ -109,6 +109,17 @@ async def main():
     _sf = await _cred.get_kv("saavn_first")  # the panel button, once pressed, wins over .env
     if _sf is not None:
         config.SAAVN_FIRST = _sf == "1"
+    _km = await _cred.get_kv("yt_keys_mode")  # owner-panel choice for the YouTube API keys
+    if _km in ("first", "backup", "off"):
+        config.YT_KEYS_MODE = _km
+    config.SEARCHAPI_URL = (await _cred.get_kv("searchapi_url")) or config.SEARCHAPI_URL
+    config.SEARCHAPI_KEY = (await _cred.get_kv("searchapi_key")) or config.SEARCHAPI_KEY
+    _se = await _cred.get_kv("searchapi_on")
+    config.SEARCHAPI_ENABLED = bool(config.SEARCHAPI_URL) if _se is None else (_se == "1")
+    _vc = await _cred.get_kv("vault_chat")  # song vault: channel and switch are set from the owner panel / /vault
+    if _vc and _vc.lstrip("-").isdigit():
+        config.VAULT_CHAT_ID = int(_vc)
+    config.VAULT_ENABLED = (await _cred.get_kv("vault_on")) == "1"
     _hp = await _cred.get_kv("helper_proxy")  # owner-panel switch for helper proxies
     if _hp in ("0", "1"):
         config.HELPER_USE_PROXY = _hp == "1"
@@ -149,6 +160,7 @@ async def main():
     start_watchdog(bot)
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
+    asyncio.get_event_loop().create_task(searchapi.maintenance_loop(lambda: len(player._clock)))
     asyncio.get_event_loop().create_task(player.assignment_saver())
     loop = asyncio.get_event_loop()
     from handlers import extras

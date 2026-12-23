@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.70"
+VERSION = "6.75"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -68,6 +68,7 @@ DATA_DIR = os.getenv("DATA_DIR", "data")
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
 LOG_DIR = os.getenv("LOG_DIR", "logs")
 
+BOT_API_IPV4 = os.getenv("BOT_API_IPV4", "1").lower() not in ("0", "false", "no", "off")  # reach api.telegram.org over IPv4 only
 BOT_API_BASE = os.getenv("BOT_API_BASE", "https://api.telegram.org").rstrip("/")
 
 # --- JioSaavn (unofficial API; point this at your own deployment for reliability)
@@ -77,6 +78,9 @@ SAAVN_API_BASE = SAAVN_API_BASES[0] if SAAVN_API_BASES else ""
 SAAVN_API_STYLE = os.getenv("SAAVN_API_STYLE", "dev").lower()  # dev | legacy
 SAAVN_PROXY = os.getenv("SAAVN_PROXY", "").strip()  # optional socks5/http proxy used only for public JioSaavn hosts
 SAAVN_STRICT_MATCH = _bool("SAAVN_STRICT_MATCH", True)  # JioSaavn result must have the same song title (0 = old behaviour: length only)
+# YouTube Data API keys: "backup" = free sources first (own API, yt-dlp), keys only when those fail (saves quota);
+# "first" = keys first (old behaviour); "off" = never use keys. The owner-panel button overrides this.
+YT_KEYS_MODE = os.getenv("YT_KEYS_MODE", "backup").strip().lower() if os.getenv("YT_KEYS_MODE", "backup").strip().lower() in ("first", "backup", "off") else "backup"
 SAAVN_FIRST = _bool("SAAVN_FIRST", False)  # default for "JioSaavn first"; the owner-panel button overrides it
 SAAVN_FALLBACK = _bool("SAAVN_FALLBACK", True)  # try JioSaavn when YouTube fails
 
@@ -100,6 +104,17 @@ VC_IDLE_STOP_SECONDS = _int("VC_IDLE_STOP_SECONDS", 300)  # empty this long -> s
 
 # --- Audio cache and limits
 MAX_DOWNLOAD_SECONDS = _int("MAX_DOWNLOAD_SECONDS", 3 * 3600)
+# Search service (search_api): URL/key/switch are set with /searchapi and stored in the database
+SEARCHAPI_URL = os.getenv("SEARCHAPI_URL", "").strip()
+SEARCHAPI_KEY = os.getenv("SEARCHAPI_KEY", "").strip()
+SEARCHAPI_ENABLED = bool(SEARCHAPI_URL)
+SEARCHAPI_TIMEOUT = float(os.getenv("SEARCHAPI_TIMEOUT", "9"))
+# Song vault: songs are stored as tagged MP3 in a private channel and played from there next time (owner panel / /vault)
+VAULT_CHAT_ID = _int("VAULT_CHAT_ID", 0)
+VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
+VAULT_MAX_SECONDS = _int("VAULT_MAX_SECONDS", 900)  # longer tracks are not stored
+VAULT_BITRATE = os.getenv("VAULT_BITRATE", "192k")
+VAULT_MAX_MB = _int("VAULT_MAX_MB", 19)  # Telegram bots can fetch back at most 20 MB
 CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 7 * 86400)  # a song not played for this long leaves the cache
 CACHE_MAX_MB = _int("CACHE_MAX_MB", 10240)  # total cache size cap; the least recently used songs go first
 CACHE_MIN_FREE_PCT = _int("CACHE_MIN_FREE_PCT", 10)  # also evict when the disk has less than this % free
