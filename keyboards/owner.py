@@ -14,7 +14,8 @@ BACK_HELPERS = back("helpers")
 BACK_COOKIES = back("cookies")
 
 
-def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, maintenance: bool = False):
+def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, maintenance: bool = False,
+         vault_on: bool = False):
     return [
         [b("📊 Stats", "own:stats", style="primary"), b("🎧 Active VCs", "own:av", style="primary")],
         [b("🔑 API Keys", "own:keys", style="success"), b("🧦 Proxies", "own:proxies", style="success")],
@@ -23,7 +24,8 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, main
         [b(f"📝 Logger: {'ON' if logger_on else 'OFF'}", "own:logger", style="success" if logger_on else "danger"),
          b("🧹 Clear cache", "own:clear")],
         [b("🤖 Helpers", "own:helpers", style="success"), b("💾 Backup", "own:backup", style="success")],
-        [b("🌐 YT API", "own:ya", style="primary")],
+        [b("🌐 YT API", "own:ya", style="primary"),
+         b(f"🎵 Song vault: {'ON' if vault_on else 'OFF'}", "own:vault", style="success" if vault_on else "danger")],
         [b(f"🎬 Video play (/vplay): {'ON' if vplay_on else 'OFF'}", "own:vplay",
            style="success" if vplay_on else "danger")],
         [b(f"🎼 JioSaavn first: {'ON' if saavn_first else 'OFF'}", "own:saavn",
@@ -35,8 +37,11 @@ def home(logger_on: bool, vplay_on: bool = True, saavn_first: bool = False, main
     ]
 
 
-def keys_menu(keys):
-    rows = [[b("➕ Add key", "own:k:add", style="success")]]
+def keys_menu(keys, mode: str = "backup"):
+    label = {"backup": "🔑 Keys used: only as BACKUP (saves quota) ✅", "first": "🔑 Keys used: FIRST (uses quota fast)",
+             "off": "🔑 Keys used: OFF"}.get(mode, mode)
+    rows = [[b("➕ Add key", "own:k:add", style="success")],
+            [b(label, "own:k:mode", style="success" if mode == "backup" else "primary")]]
     for kid, key, *_ in keys:
         rows.append([b(f"🗑 Remove #{kid} …{key[-4:]}", f"own:k:rm:{kid}", style="danger")])
     if keys:

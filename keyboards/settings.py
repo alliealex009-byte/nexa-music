@@ -14,6 +14,7 @@ TOGGLES = {
     "lyrics": ("🎤 Lyrics", "lyrics"),
     "karaoke": ("🎶 Karaoke mode", "karaoke"),
     "welcome": ("👋 Welcome card", "admin"),
+    "taste_autoplay": ("🎯 Taste autoplay", "autoplay"),
     "vc_alerts": ("🎙 VC join/leave alerts", "admin"),
     "join_accept": ("🛂 Auto-accept verified join requests", "admin"),
 }
@@ -44,7 +45,8 @@ def hub(s: dict):
          _tog("Karaoke mode", "karaoke", s["karaoke"], "lyrics")],
         [_tog("Welcome card", "welcome", s["welcome"], "admin"),
          _tog("Auto-accept joins", "join_accept", s["join_accept"], "admin")],
-        [_tog("VC alerts", "vc_alerts", s["vc_alerts"], "admin")],
+        [_tog("VC alerts", "vc_alerts", s["vc_alerts"], "admin"),
+         _tog("Taste autoplay", "taste_autoplay", s["taste_autoplay"], "autoplay")],
         [b("❌ Close", "close", style="danger", emoji="close")],
     ]
     return rows
