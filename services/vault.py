@@ -49,13 +49,21 @@ def song_id(key: str) -> str:
     return "RM" + hashlib.sha1(key.encode()).hexdigest()[:10].upper()
 
 
+_NOISE = re.compile(r"\s*[\(\[]?\b(official|lyric|lyrics|lyrical|audio|video|hd|4k|full|song|music video)\b[^\)\]|]*[\)\]]?\s*$", re.I)
+
+
 def split_title(title: str) -> tuple[str, str]:
-    """('Artist - Song') -> (song, artist); no artist known -> (title, '')."""
+    """(song, artist) from a YouTube / JioSaavn title; artist '' when it can't be told.
+    'Fallin For You - Shrey Singhal | Official Video' -> song first (titles with | are 'Song - Artist');
+    'Arijit Singh - Tum Hi Ho' -> artist first; 'Song | HD Video Song | Movie ...' -> the first part is the song."""
     t = re.sub(r"\s*[\(\[](official|lyric|lyrics|audio|video|hd|4k)[^\)\]]*[\)\]]", "", title or "", flags=re.I).strip()
-    if " - " in t:
-        a, s = t.split(" - ", 1)
-        return s.strip() or t, a.strip()
-    return t, ""
+    piped = " | " in t or "|" in t
+    head = t.split("|")[0].strip() if piped else t
+    head = _NOISE.sub("", head).strip(" -|") or head
+    if " - " in head:
+        a, b = (x.strip() for x in head.split(" - ", 1))
+        return (a, b) if piped else (b, a)
+    return head or t, ""
 
 
 def _safe(key: str) -> str:
