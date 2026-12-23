@@ -243,6 +243,13 @@ async def vault_cmd(client, message):
             await cred.set_kv("vf_cap", str(config.VAULT_FILL_CAP))
         return await message.reply_text("🎵 " + __import__("services.vault_filler", fromlist=["x"]).describe() +
                                         "\n\n/vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>")
+    if args[:1] == ["gapless"] and args[1:2] in (["on"], ["off"]):
+        config.GAPLESS = args[1] == "on"
+        return await message.reply_text(f"〰️ Gapless hand-over: {'ON' if config.GAPLESS else 'OFF'} (until the next restart; set GAPLESS=0 in the environment to keep it off)")
+    if args[:1] == ["search"] and args[1:2] in (["on"], ["off"]):
+        config.VAULT_SEARCH = args[1] == "on"
+        await cred.set_kv("vault_search", "1" if config.VAULT_SEARCH else "0")
+        return await message.reply_text(f"🔎 Vault-first search: {'ON' if config.VAULT_SEARCH else 'OFF'}")
     if args[:1] in (["on"], ["off"]):
         if args[0] == "on" and not config.VAULT_CHAT_ID:
             return await message.reply_text("Set the channel first: /vault set -100xxxxxxxxxx")

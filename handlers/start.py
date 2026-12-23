@@ -93,7 +93,9 @@ async def song_card(message: Message, video_id: str):
 
     if not _re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         return await send_welcome(message, message.from_user.first_name)
-    d = await youtube_api.details(video_id)
+    d = await youtube_api.details(video_id)  # vault, then YouTube's free oEmbed; never an API key
+    if not d:  # nothing found without spending quota: just the normal start
+        return await send_welcome(message, message.from_user.first_name)
     lines = [f"<blockquote>🎵 <b>{esc(d['title']) if d else 'this song'}</b></blockquote>", ""]
     if d:
         if d["duration"]:

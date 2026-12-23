@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import config
@@ -125,6 +126,10 @@ async def control_cb(client: Client, q: CallbackQuery):
 
         cur = queue_manager.current(chat_id)
         res = await save_favorite(q.from_user.id, cur) if cur else "none"
+        if res == "saved":
+            from services import smartdj
+
+            asyncio.ensure_future(smartdj.record(q.from_user.id, chat_id, cur, "favourite"))
         return await _safe_answer(q, {"saved": f"❤️ Saved to your favorites: {cur.title[:60] if cur else ''}",
                                       "exists": "❤️ Already in your favorites.",
                                       "none": "Nothing is playing."}[res], show_alert=res != "saved")
