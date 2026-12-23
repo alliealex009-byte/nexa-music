@@ -47,9 +47,20 @@ _day = ""
 _task: asyncio.Task | None = None
 
 
+def _charts() -> dict[str, list[str]]:
+    """'Top hits' style searches per genre and year, so the filler also covers what is popular, not only named artists."""
+    out = {}
+    for g in ("bollywood", "punjabi", "haryanvi", "bhojpuri"):
+        q = [f"top 50 {g} songs", f"{g} trending songs", f"{g} all time hits", f"best of {g} songs", f"{g} new songs",
+             f"{g} romantic hits", f"{g} sad songs", f"{g} party hits", f"old {g} songs", f"{g} superhit songs"]
+        q += [f"{g} hits {y}" for y in range(2026, 2009, -1)]
+        out[g] = q
+    return out
+
+
 def all_seeds() -> list[str]:
     """Interleave the genres so a cycle visits every kind of music early, not Bollywood first for hours."""
-    lists = list(SEEDS.values())
+    lists = list(SEEDS.values()) + list(_charts().values())
     out = []
     for i in range(max(len(x) for x in lists)):
         out += [x[i] for x in lists if i < len(x)]
@@ -70,7 +81,7 @@ def _busy() -> bool:
 
 async def _produce(q: asyncio.Queue, seed: str):
     """Songs for one search that are not in the vault yet."""
-    found, answered = await saavn.search_checked(seed, 20)
+    found, answered = await saavn.search_checked(seed, 40)
     if not answered:
         status["last_error"] = "JioSaavn not answering"
         await asyncio.sleep(60)
@@ -79,7 +90,7 @@ async def _produce(q: asyncio.Queue, seed: str):
         key = vault.key_for(t)
         if not key or (t.duration and not 60 <= t.duration <= config.VAULT_MAX_SECONDS):
             continue
-        if await db.get(key):
+        if await vault.already_stored(key, t):  # also the same song stored from another source
             status["skipped"] += 1
             continue
         await q.put(t)
@@ -108,7 +119,7 @@ async def _worker(q: asyncio.Queue, n: int):
                 await asyncio.sleep(600)
                 continue
             key = vault.key_for(t)
-            if await db.get(key):
+            if await vault.already_stored(key, t):
                 continue
             url = await saavn.stream_url(t.url[6:])
             if not url:

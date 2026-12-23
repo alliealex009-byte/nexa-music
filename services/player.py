@@ -700,8 +700,8 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     if settings["volume"] != 100:
         await _call(chat_id, "volume", settings["volume"])
     ahead = queue_manager.upcoming(chat_id)
-    if ahead:
-        asyncio.get_running_loop().create_task(audio_provider.prefetch(ahead[0]))
+    for nxt in ahead[:2]:  # the next two songs get ready while this one plays: the hand-over is instant
+        asyncio.get_running_loop().create_task(audio_provider.prefetch(nxt))
     return True
 
 

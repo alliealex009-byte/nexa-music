@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
+import config
 from database import credentials as cred
 from services.models import Track
 
@@ -266,7 +267,16 @@ async def details(video_id: str) -> dict | None:
     cached = await _meta_get(video_id, "details")
     if cached:
         return cached
-    for key_id, key in ([] if _cooling() else await cred.usable_keys()):
+    from services import vault
+
+    try:  # a stored song needs no lookup at all
+        stored = await vault.details(video_id)
+    except Exception:  # noqa: BLE001
+        stored = None
+    if stored:
+        return stored
+    use_keys = config.YT_KEYS_MODE == "first"  # the song page never spends API quota unless the owner chose keys-first
+    for key_id, key in ([] if (_cooling() or not use_keys) else await cred.usable_keys()):
         try:
             data = await _get("videos", {"part": "contentDetails,snippet,statistics", "id": video_id}, key)
         except KeyProblem as e:

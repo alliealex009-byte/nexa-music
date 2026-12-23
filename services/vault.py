@@ -5,6 +5,7 @@ YouTube search, no yt-dlp, no quota.
 Keys: "yt:<video id>" for YouTube, "sv:<id>" for JioSaavn. Settings (channel, on/off) live in the owner panel (kv).
 """
 import asyncio
+import html
 import io
 import logging
 import os
@@ -112,7 +113,7 @@ async def fetch(key: str) -> str | None:
     path = _path(rec.get("song_id") or key)
     if os.path.exists(path) and os.path.getsize(path) > 1024:
         os.utime(path)
-        await db.touch(key)
+        asyncio.ensure_future(_touch(key))
         status["served"] += 1
         return path
     running = _fetching.get(path)
@@ -124,12 +125,22 @@ async def fetch(key: str) -> str | None:
     return await asyncio.shield(fut)
 
 
+async def _touch(key: str):
+    try:
+        await db.touch(key)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _download(key: str, rec: dict, path: str) -> str | None:
     try:
-        info = await botapi.call("getFile", file_id=rec["file_id"])
-        url = f"{config.BOT_API_BASE}/file/bot{config.BOT_TOKEN}/{info['file_path']}"
         os.makedirs(config.CACHE_DIR, exist_ok=True)
-        await asyncio.to_thread(_http_to_file, url, path)
+        if (rec.get("size") or 0) > BOT_API_LIMIT:
+            await _mtproto_download(rec, path)  # Telegram's bot HTTP API stops at 20 MB; the bot's normal connection does not
+        else:
+            info = await botapi.call("getFile", file_id=rec["file_id"])
+            url = f"{config.BOT_API_BASE}/file/bot{config.BOT_TOKEN}/{info['file_path']}"
+            await asyncio.to_thread(_http_to_file, url, path)
     except botapi.BotApiError as e:
         if e.code in (400, 404):  # Telegram no longer has it (channel emptied / message deleted): store it again later
             await db.forget(key)
@@ -145,9 +156,23 @@ async def _download(key: str, rec: dict, path: str) -> str | None:
         return None
     if not os.path.exists(path) or os.path.getsize(path) < 1024:
         return None
-    await db.touch(key)
+    asyncio.ensure_future(_touch(key))
     status["served"] += 1
     return path
+
+
+BOT_API_LIMIT = 19 * 1048576
+
+
+async def _mtproto_download(rec: dict, path: str) -> None:
+    from services import ui
+
+    if ui._bot is None:
+        raise RuntimeError("bot connection not ready")
+    got = await ui._bot.download_media(rec["file_id"], file_name=path + ".part")
+    if not got or not os.path.exists(got):
+        raise RuntimeError("download returned nothing")
+    os.replace(got, path)
 
 
 def _http_to_file(url: str, path: str):
@@ -169,9 +194,21 @@ def schedule(track: Track, src: str):
     asyncio.ensure_future(_store_safe(key, track, src))
 
 
+async def already_stored(key: str, track: Track) -> bool:
+    """Same key, or the same song (same words + length within 5 s) already stored under another source's key."""
+    if await db.get(key):
+        return True
+    ak = alias_key(track.title)
+    if ak:
+        rec = await db.get(ak)
+        if rec and (not track.duration or not rec.get("duration") or abs(rec["duration"] - track.duration) <= 5):
+            return True
+    return False
+
+
 async def _store_safe(key: str, track: Track, src: str):
     try:
-        if await db.get(key):
+        if await already_stored(key, track):
             return
         async with _gate:
             await store(key, track, src)
@@ -228,47 +265,92 @@ async def convert(src: str, out: str, title: str, artist: str, cover: bytes | No
                 "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)", "-disposition:v", "attached_pic"]
     else:
         cmd += ["-map", "0:a:0", "-vn"]
-    cmd += ["-c:a", "libmp3lame", "-b:a", config.VAULT_BITRATE, "-ar", "44100", "-id3v2_version", "3", "-write_id3v1", "1",
+    if config.VAULT_FADE:  # soft start and soft ending: each song fades out as the next one fades in
+        fade = "afade=t=in:st=0:d=0.8"
+        if duration and duration > 20:
+            fade += f",afade=t=out:st={max(duration - 3.5, 0):.2f}:d=3.5"
+        cmd += ["-af", fade]
+    cmd += ["-c:a", "libmp3lame", "-b:a", _bitrate(duration), "-ar", "44100", "-id3v2_version", "3", "-write_id3v1", "1",
             "-metadata", f"title={title}", "-metadata", f"artist={artist}", "-metadata", "comment=Ria Music vault", out]
     code, err = await _run(*cmd, timeout=max(120, duration // 2 + 120))
     if code != 0 or not os.path.exists(out) or os.path.getsize(out) < 1024:
         raise RuntimeError(f"ffmpeg failed ({code}): {err.strip()[-120:]}")
 
 
+def _yt_id(key: str) -> str:
+    return key[3:] if key.startswith("yt:") else ""
+
+
+async def _cover_for(track: Track, key: str) -> tuple[bytes | None, str]:
+    """(cover image, its URL): the track's own thumbnail, else the YouTube picture for that video id (free, no API)."""
+    urls = [track.thumbnail] if (track.thumbnail or "").startswith("http") else []
+    vid = _yt_id(key)
+    if vid:
+        urls += [f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg", f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"]
+    for u in urls:
+        try:
+            raw = await asyncio.to_thread(_fetch_bytes, u)
+        except Exception:  # noqa: BLE001
+            continue
+        jpg = _cover_jpeg(raw, 600) if len(raw) > 2000 else None
+        if jpg:
+            return jpg, u
+    return None, ""
+
+
+_LABEL_NOISE = re.compile(r"\s*(- topic|vevo|official( channel)?)\s*$", re.I)
+
+
+async def _channel_name(vid: str) -> str:
+    """The uploader's channel name from YouTube's oEmbed (free, no API key); '' when unknown."""
+    from services import youtube_api
+
+    try:
+        t = await asyncio.wait_for(youtube_api.oembed(vid), 8)
+    except Exception:  # noqa: BLE001
+        return ""
+    return _LABEL_NOISE.sub("", getattr(t, "channel", "") or "").strip() if t else ""
+
+
+def _bitrate(seconds: int) -> str:
+    """Long recordings get a lower bitrate so a 90-minute mix stays a sensible size."""
+    if seconds <= 900:
+        return config.VAULT_BITRATE
+    return "128k" if seconds <= 2400 else "96k"
+
+
 async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
-    title, artist = split_title(track.title)
-    if track.source == "youtube" and not artist and " - " not in track.title:
-        artist = ""
+    title, artist = split_title(html.unescape(track.title))
+    artist = html.unescape(artist)
+    if not artist and _yt_id(key):
+        artist = await _channel_name(_yt_id(key))
     work = tempfile.mkdtemp(prefix="vault_")
     try:
-        cover = None
-        if track.thumbnail.startswith("http"):
-            try:
-                cover = _cover_jpeg(await asyncio.to_thread(_fetch_bytes, track.thumbnail), 600)
-            except Exception:  # noqa: BLE001
-                cover = None
+        cover, cover_url = await _cover_for(track, key)
         out = os.path.join(work, "song.mp3")
         await convert(src, out, title, artist or "Unknown", cover, track.duration, nice)
         size = os.path.getsize(out)
-        if size > config.VAULT_MAX_MB * 1048576:
-            raise RuntimeError(f"too large ({size / 1048576:.0f} MB)")
-        with open(out, "rb") as f:
-            audio = f.read()
-        files = {"audio": (f"{re.sub(r'[^A-Za-z0-9 _.-]', '', title)[:60] or 'song'}.mp3", audio, "audio/mpeg")}
-        thumb = _cover_jpeg(_raw_from(cover), 320) if cover else None
-        if thumb:
-            files["thumbnail"] = ("thumb.jpg", thumb, "image/jpeg")
         sid = song_id(key)
-        msg = await botapi.call("sendAudio", files=files, chat_id=config.VAULT_CHAT_ID, title=title, performer=artist or "Unknown",
-                                duration=int(track.duration or 0), disable_notification=True,
-                                caption=f"🎵 {title}\n👤 {artist or 'Unknown'}\n🆔 {sid}\n🔑 {key}")
-        au = msg.get("audio") or {}
-        if not au.get("file_id"):
+        caption = f"🎵 {title}\n👤 {artist or 'Unknown'}\n🆔 {sid}\n🔑 {key}"
+        thumb = _cover_jpeg(cover, 320) if cover else None
+        if size <= BOT_API_LIMIT:
+            with open(out, "rb") as f:
+                audio = f.read()
+            files = {"audio": (f"{re.sub(r'[^A-Za-z0-9 _.-]', '', title)[:60] or 'song'}.mp3", audio, "audio/mpeg")}
+            if thumb:
+                files["thumbnail"] = ("thumb.jpg", thumb, "image/jpeg")
+            msg = await botapi.call("sendAudio", files=files, chat_id=config.VAULT_CHAT_ID, title=title, performer=artist or "Unknown",
+                                    duration=int(track.duration or 0), disable_notification=True, caption=caption)
+            au = msg.get("audio") or {}
+            file_id, uid, mid = au.get("file_id"), au.get("file_unique_id", ""), msg.get("message_id", 0)
+        else:  # over 19 MB: the bot HTTP API can't fetch it back, so it travels over the bot's normal connection
+            file_id, uid, mid = await _mtproto_upload(out, title, artist, track.duration, caption, thumb, work)
+        if not file_id:
             raise RuntimeError("Telegram returned no file id")
-        rec = {"key": key, "song_id": sid, "file_id": au["file_id"], "file_unique_id": au.get("file_unique_id", ""),
-               "chat_id": config.VAULT_CHAT_ID, "message_id": msg.get("message_id", 0), "title": title,
-               "artist": artist, "duration": int(track.duration or au.get("duration") or 0), "size": size,
-               "source": track.source}
+        rec = {"key": key, "song_id": sid, "file_id": file_id, "file_unique_id": uid,
+               "chat_id": config.VAULT_CHAT_ID, "message_id": mid, "title": title,
+               "artist": artist, "duration": int(track.duration or 0), "size": size,
+               "source": track.source, "thumb": cover_url or track.thumbnail or ""}
         await db.put(rec)
         ak = alias_key(track.title)  # the same song under another source's key
         if ak and not await db.get(ak):
@@ -282,8 +364,55 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
         shutil.rmtree(work, ignore_errors=True)
 
 
+async def _mtproto_upload(path: str, title: str, artist: str, duration: int, caption: str, thumb: bytes | None, work: str):
+    from services import ui
+
+    if ui._bot is None:
+        raise RuntimeError("bot connection not ready")
+    kw = {}
+    if thumb:
+        tp = os.path.join(work, "thumb.jpg")
+        with open(tp, "wb") as f:
+            f.write(thumb)
+        kw["thumb"] = tp
+    m = await ui._bot.send_audio(config.VAULT_CHAT_ID, path, caption=caption, duration=int(duration or 0), performer=artist or "Unknown",
+                                 title=title, disable_notification=True, **kw)
+    return m.audio.file_id, m.audio.file_unique_id, m.id
+
+
 def _raw_from(cover: bytes | None) -> bytes:
     return cover or b""
+
+
+def _track_of(rec: dict) -> Track:
+    key = rec["key"]
+    url = f"saavn:{key[3:]}" if key.startswith("sv:") else f"https://www.youtube.com/watch?v={key[3:]}"
+    thumb = rec.get("thumb") or (f"https://i.ytimg.com/vi/{key[3:]}/hqdefault.jpg" if key.startswith("yt:") else "")
+    title = f"{rec['artist']} - {rec['title']}" if rec.get("artist") and rec["artist"] != "Unknown" else rec["title"]
+    return Track(title=title, url=url, duration=int(rec.get("duration") or 0), thumbnail=thumb,
+                 source="saavn" if key.startswith("sv:") else "youtube")
+
+
+async def search(query: str, limit: int = 5) -> list[Track]:
+    """Songs already in the vault that match every word of the query. Searching here costs no API call at all."""
+    if not (enabled() and config.VAULT_SEARCH):
+        return []
+    words = [w for w in re.findall(r"\w+", query.lower()) if w not in _ALIAS_STOP]
+    if not words or len(words) > 8 or query.strip().startswith(("http://", "https://")):
+        return []
+    try:
+        return [_track_of(r) for r in await db.search(words, limit)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+async def details(video_id: str) -> dict | None:
+    """What the song page needs for a YouTube id, from the vault. None when the song is not stored."""
+    rec = await db.get("yt:" + video_id)
+    if not rec:
+        return None
+    return {"title": rec["title"], "channel": rec.get("artist") or "", "published": "", "duration": int(rec.get("duration") or 0),
+            "views": 0, "thumbnail": rec.get("thumb") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"}
 
 
 async def describe() -> str:

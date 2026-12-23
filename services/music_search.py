@@ -108,6 +108,14 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
     """Order: (keys first, only if the owner chose that) -> own YT API -> yt-dlp -> (keys as backup) -> JioSaavn.
     A YouTube API search costs 100 quota units (a key has 10,000 a day), so by default the free ways go first."""
     mode = config.YT_KEYS_MODE if allow_keys else "off"
+    try:  # songs already in the vault: found with no API call at all
+        from services import vault
+
+        stored = await vault.search(query, limit)
+        if stored:
+            return stored
+    except Exception:  # noqa: BLE001
+        pass
     if searchapi.usable():  # the search service: shared cache + de-duplication + its own fallbacks (never blocks us)
         try:
             found = await searchapi.search(query, limit, free_only=not allow_keys)

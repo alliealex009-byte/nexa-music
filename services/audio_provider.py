@@ -355,7 +355,9 @@ _warming: set[str] = set()
 async def prefetch(track: Track):
     """Resolve the next track's audio while the current one plays, so Skip / auto-advance start instantly."""
     key = track.url
-    if not key or track.source not in ("youtube",) or key in _warm or key in _warming:
+    if not key or key in _warm or key in _warming:
+        return
+    if track.source not in ("youtube",) and not (vault.enabled() and track.source == "saavn"):
         return
     _warming.add(key)
     try:

@@ -127,6 +127,14 @@ async def _apply_taste(chat_id: int, last: Track, order: list[Track], seen_keys:
 async def pick(chat_id: int, last: Track) -> list[Track]:
     seen_urls = queue_manager.played_recently(chat_id) | {last.url}
     seen_keys = [song_key(last.title), *queue_manager.played_keys(chat_id)]
+    try:  # the last hours from the database: a restart must not make the same songs come round again
+        from database import history
+
+        for title, url in await history.recent_chat(chat_id):
+            seen_urls.add(url)
+            seen_keys.append(song_key(title))
+    except Exception:  # noqa: BLE001
+        pass
     use_saavn = config.SAAVN_FIRST or last.source == "saavn"
     jobs = [_from_youtube(last)] + ([_from_saavn(last)] if use_saavn else [])
     results = await asyncio.gather(*[asyncio.wait_for(j, 25) for j in jobs], return_exceptions=True)
