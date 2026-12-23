@@ -331,6 +331,7 @@ def _reset(chat_id: int):
     from services import sleep
 
     sleep.cancel(chat_id)
+    _gapless_cancel(chat_id)
     manual_paused.discard(chat_id)
     auto_paused.discard(chat_id)
     muted.discard(chat_id)
@@ -700,9 +701,50 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     if settings["volume"] != 100:
         await _call(chat_id, "volume", settings["volume"])
     ahead = queue_manager.upcoming(chat_id)
+    if config.GAPLESS and track.via == "Song vault" and not track.video and (track.duration or 0) > 30:
+        _gapless_arm(chat_id, track)
     for nxt in ahead[:2]:  # the next two songs get ready while this one plays: the hand-over is instant
         asyncio.get_running_loop().create_task(audio_provider.prefetch(nxt))
     return True
+
+
+GAPLESS_LEAD = 0.9  # seconds before the end: the next song is started so that it begins as the soft ending finishes
+_gapless: dict[int, asyncio.Task] = {}
+
+
+def _gapless_cancel(chat_id: int):
+    t = _gapless.pop(chat_id, None)
+    if t and not t.done() and t is not asyncio.current_task():
+        t.cancel()
+
+
+def _gapless_arm(chat_id: int, track: Track):
+    """Songs from the vault carry a soft ending and a soft start. Starting the next one just before the end means the fade-out
+    flows straight into the next fade-in instead of ending in silence. (A dip-and-rise hand-over, not an overlapping crossfade.)"""
+    _gapless_cancel(chat_id)
+    _gapless[chat_id] = asyncio.ensure_future(_gapless_watch(chat_id, track))
+
+
+async def _gapless_watch(chat_id: int, track: Track):
+    try:
+        while True:
+            if queue_manager.current(chat_id) is not track:
+                return
+            if chat_id in manual_paused or chat_id in auto_paused:
+                await asyncio.sleep(2)
+                continue
+            remaining = track.duration - position(chat_id)
+            if remaining <= GAPLESS_LEAD + 0.15:
+                break
+            await asyncio.sleep(max(0.15, min(remaining - GAPLESS_LEAD, 2.0)))  # short naps: a seek is noticed quickly
+        if queue_manager.loop_mode(chat_id) != "off" or not queue_manager.upcoming(chat_id):
+            return  # looping, or nothing lined up yet: the normal end-of-song handling takes over
+        _gapless.pop(chat_id, None)
+        await play_next(chat_id, skipped=False, announce=True)
+    except asyncio.CancelledError:
+        pass
+    except Exception:  # noqa: BLE001
+        log.info("gapless hand-over failed", exc_info=True)
 
 
 async def _verify_in_call(chat_id: int, track: Track, src: str, seek: int):
@@ -793,6 +835,14 @@ async def _status(chat_id: int, key: str):
 
 async def _play_next(chat_id: int, skipped: bool, announce: bool) -> Track | None:
     last = queue_manager.current(chat_id)
+    if last and not last.video and config.SMART_DJ_ENABLED:  # how much of it was heard decides what a skip means
+        try:
+            from services import smartdj
+
+            frac = min(1.0, position(chat_id) / last.duration) if last.duration else 1.0
+            asyncio.ensure_future(smartdj.on_track_end(chat_id, last, skipped, frac))
+        except Exception:  # noqa: BLE001
+            pass
     queue_manager.finish_current(chat_id, skipped)
     tried_autoplay = False
     while True:

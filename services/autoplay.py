@@ -154,6 +154,15 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
     ordered_rest = [t for t in order if t not in rel_cached]
     order = rel_cached + taste[:CACHED_FROM_TASTE] + ordered_rest + taste[CACHED_FROM_TASTE:]
     order = await _apply_taste(chat_id, last, order, seen_keys)
+    try:  # Smart DJ (off unless enabled for this group): mood songs join the pool, then the hybrid score decides the order
+        from services import smartdj
+
+        if await smartdj.is_on(chat_id):
+            have = {t.url for t in order}
+            order += [t for t in await smartdj.mood_candidates(chat_id) if t.url not in have]
+            order = await smartdj.rank(chat_id, last, order)
+    except Exception:  # noqa: BLE001
+        pass
     fresh: list[Track] = []
     for t in order:
         key = song_key(t.title)
