@@ -1,0 +1,70 @@
+# Run next to the bot's own compose file:
+#   docker compose -f docker-compose.yml -f search_api/deploy/docker-compose.search.yml up -d --build
+# Put API_KEYS / YOUTUBE_API_KEYS / GRAFANA_PASSWORD in a .env.search file (see README) and add --env-file .env.search.
+# NOT TESTED HERE: the sandbox that built this has no Docker. The Python service itself IS tested (see tests + report).
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60 1000", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: ["search-redis:/data"]
+    restart: unless-stopped
+
+  search-api:
+    build: {context: ., dockerfile: search_api/Dockerfile}
+    environment:
+      API_KEYS: ${SEARCH_API_KEYS:?set SEARCH_API_KEYS}
+      METRICS_TOKEN: ${SEARCH_METRICS_TOKEN:-}
+      REDIS_URL: redis://redis:6379/0
+      MONGO_URL: ${MONGO_URL:-}
+      JIOSAAVN_API: ${JIOSAAVN_API:-http://jiosaavn-api:3000/api}
+      YOUTUBE_API_KEYS: ${YOUTUBE_API_KEYS:-}
+      PROVIDERS: jiosaavn,yt-dlp,soundcloud,youtube
+      WORKERS: "2"
+    volumes: ["search-data:/data"]
+    depends_on: [redis]
+    ports: ["127.0.0.1:8090:8090"]
+    restart: unless-stopped
+
+  # more background capacity: run this on another machine too (same REDIS_URL) to spread the pre-indexing
+  search-worker:
+    build: {context: ., dockerfile: search_api/Dockerfile}
+    command: ["python", "-m", "search_api", "worker"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      JIOSAAVN_API: ${JIOSAAVN_API:-http://jiosaavn-api:3000/api}
+      PROVIDERS: jiosaavn,yt-dlp,soundcloud
+      WORKERS: "2"
+    volumes: ["search-data:/data"]
+    depends_on: [redis]
+    restart: unless-stopped
+    profiles: ["workers"]
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./search_api/deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./search_api/deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prom-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    restart: unless-stopped
+    profiles: ["monitoring"]
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    pid: host
+    restart: unless-stopped
+    profiles: ["monitoring"]
+
+  grafana:
+    image: grafana/grafana:latest
+    environment: {GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-change-me}"}
+    volumes:
+      - graf-data:/var/lib/grafana
+      - ./search_api/deploy/grafana:/etc/grafana/provisioning/dashboards-files:ro
+      - ./search_api/deploy/grafana/provisioning.yml:/etc/grafana/provisioning/dashboards/nexa.yml:ro
+      - ./search_api/deploy/grafana/datasource.yml:/etc/grafana/provisioning/datasources/prom.yml:ro
+    ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
+    profiles: ["monitoring"]
+
+volumes: {search-redis: {}, search-data: {}, prom-data: {}, graf-data: {}}

@@ -1,0 +1,43 @@
+groups:
+- name: nexa
+  rules:
+  - alert: SearchApiDown
+    expr: up{job="nexa-search"} == 0
+    for: 1m
+    labels: {severity: critical}
+    annotations: {summary: "Search service is not answering"}
+  - alert: RedisDown
+    expr: nexa_redis_up == 0
+    for: 2m
+    labels: {severity: warning}
+    annotations: {summary: "Redis is down: the service runs on memory cache only"}
+  - alert: ProviderDown
+    expr: nexa_provider_up == 0
+    for: 5m
+    labels: {severity: warning}
+    annotations: {summary: "Provider {{ $labels.provider }} has been resting for 5 minutes"}
+  - alert: YouTubeQuotaLow
+    expr: nexa_youtube_quota_remaining < 1000
+    for: 1m
+    labels: {severity: warning}
+    annotations: {summary: "Less than 1,000 YouTube API units left today"}
+  - alert: LowCacheHitRatio
+    expr: nexa_cache_hit_ratio < 0.3
+    for: 30m
+    labels: {severity: info}
+    annotations: {summary: "Cache hit ratio under 30% for 30 minutes"}
+  - alert: SearchFailuresRising
+    expr: rate(nexa_search_failures_total[5m]) > 0.5
+    for: 5m
+    labels: {severity: warning}
+    annotations: {summary: "More than one search in two finds nothing"}
+  - alert: JobQueueBacklog
+    expr: nexa_queue_depth > 500
+    for: 10m
+    labels: {severity: info}
+    annotations: {summary: "Background queue is backing up: start a search-worker"}
+  - alert: ServerCpuHigh
+    expr: 100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+    for: 10m
+    labels: {severity: warning}
+    annotations: {summary: "VPS CPU above 85% for 10 minutes"}
