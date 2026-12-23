@@ -2,7 +2,7 @@
 import asyncio
 
 import config
-from services import music_search, queue_manager, saavn
+from services import music_search, queue_manager, saavn, taste
 from services.models import Track
 from utils.versions import same_song, song_key
 
@@ -49,7 +49,7 @@ async def _from_saavn(last: Track) -> list[Track]:
 async def _from_youtube(last: Track) -> list[Track]:
     if last.source == "saavn":  # no YouTube id to build a radio from: search by the song itself
         base = last.title.split(" - ", 1)[-1]
-        return await music_search.search(f"{base} similar songs", BATCH * 3)
+        return await music_search.search(f"{base} similar songs", BATCH * 3, allow_keys=False)
     return await music_search.related(last, BATCH * 3)
 
 
@@ -74,6 +74,56 @@ async def _from_cache(chat_id: int, last: Track) -> list[Track]:
     return out
 
 
+async def _related_of(title: str, url: str, dur: int, video: bool) -> list[Track]:
+    """Songs similar to one of the group's favourites (not the song that just played)."""
+    if url.startswith("saavn:"):
+        return await saavn.suggestions(url.removeprefix("saavn:"), 8)
+    return await music_search.related(Track(title=title, url=url, duration=dur, source="youtube", video=video), 8)
+
+
+async def _taste_candidates(prof, uprof, skip_keys: list[str], video: bool) -> list[Track]:
+    """Fresh songs in the group's taste: similar-to-favourites lists plus a favourite artist's songs."""
+    jobs = [_related_of(t, u, d, video) for t, u, d in taste.seeds(prof, skip_keys, 2)]
+    jobs += [_related_of(t, u, d, video) for t, u, d in taste.seeds(uprof, skip_keys, 1)]
+    q = taste.top_artist_query(prof)
+    if q:
+        jobs.append(music_search.search(q, 8, allow_keys=False))
+    res = await asyncio.gather(*[asyncio.wait_for(j, 25) for j in jobs], return_exceptions=True)
+    out, seen = [], set()
+    for r in res:
+        for t in (r if isinstance(r, list) else []):
+            if t.url not in seen:
+                seen.add(t.url)
+                out.append(t)
+    return out
+
+
+async def _apply_taste(chat_id: int, last: Track, order: list[Track], seen_keys: list[str]) -> list[Track]:
+    """Add songs from the group's taste and rank everything: cached first, then the best fit to what the group
+    (and the person who asked for the last song) usually plays. Without enough history nothing changes."""
+    try:
+        from database import groups as groups_db
+
+        if not (await groups_db.get_settings(chat_id)).get("taste_autoplay", True):
+            return order
+        prof = await taste.for_chat(chat_id)
+        if not prof:
+            return order
+        uprof = await taste.for_user(last.requested_by) if getattr(last, "requested_by", 0) else None
+        extra = await _taste_candidates(prof, uprof, seen_keys, last.video)
+    except Exception:  # noqa: BLE001
+        return order
+    known = {t.url for t in order}
+    mine = {t.url for t in extra}
+    pool = order + [t for t in extra if t.url not in known]
+
+    def rank(t: Track) -> float:
+        return (2.0 * _is_cached(t, last.video) + taste.score(prof, t.title) + 0.3 * taste.score(uprof, t.title)
+                + (0.25 if t.url in mine else 0.0))
+
+    return sorted(pool, key=rank, reverse=True)  # stable: equal scores keep the YouTube/JioSaavn alternation
+
+
 async def pick(chat_id: int, last: Track) -> list[Track]:
     seen_urls = queue_manager.played_recently(chat_id) | {last.url}
     seen_keys = [song_key(last.title), *queue_manager.played_keys(chat_id)]
@@ -95,6 +145,7 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
     taste = (await _from_cache(chat_id, last))[:CACHED_FROM_TASTE * 3]
     ordered_rest = [t for t in order if t not in rel_cached]
     order = rel_cached + taste[:CACHED_FROM_TASTE] + ordered_rest + taste[CACHED_FROM_TASTE:]
+    order = await _apply_taste(chat_id, last, order, seen_keys)
     fresh: list[Track] = []
     for t in order:
         key = song_key(t.title)

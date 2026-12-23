@@ -2,6 +2,7 @@
 import html
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -24,6 +25,81 @@ def next_reset() -> datetime:
     return target
 
 
+_COST = {"search": 100}  # quota units per call; everything else we use costs 1
+usage = {"reset": None, "units": 0, "searches": 0, "calls": 0}
+
+
+def _count(path: str):
+    """Rough count of today's quota use (all keys together), for the diagnostics. Resets with Google's quota."""
+    now = datetime.now(timezone.utc)
+    if usage["reset"] is None or now >= usage["reset"]:
+        usage.update(reset=next_reset(), units=0, searches=0, calls=0)
+    usage["units"] += _COST.get(path, 1)
+    usage["calls"] += 1
+    if path == "search":
+        usage["searches"] += 1
+
+
+def usage_text() -> str:
+    _count_fresh()
+    return f"~{usage['searches']} searches / ~{usage['units']} units used today (each key allows 10,000 a day; a search costs 100)"
+
+
+def _count_fresh():
+    now = datetime.now(timezone.utc)
+    if usage["reset"] is not None and now >= usage["reset"]:
+        usage.update(reset=None, units=0, searches=0, calls=0)
+
+
+_cool_until = 0.0   # a temporary problem (network / 5xx) on the API side: wait instead of hammering it
+_cool_streak = 0
+_META_TTL = 24 * 3600
+_meta: dict[str, tuple[float, object]] = {}
+
+
+def _cooling() -> bool:
+    return time.time() < _cool_until
+
+
+def _trip():
+    """Adaptive cooldown: 15 s, 30 s, 60 s ... up to 10 min while the problem lasts; one good answer resets it."""
+    global _cool_until, _cool_streak
+    _cool_streak += 1
+    _cool_until = time.time() + min(15 * 2 ** (_cool_streak - 1), 600)
+
+
+def _ok():
+    global _cool_streak, _cool_until
+    _cool_streak, _cool_until = 0, 0.0
+
+
+async def _meta_get(vid: str, kind: str):
+    hit = _meta.get(f"{kind}:{vid}")
+    if hit and time.time() - hit[0] < _META_TTL:
+        return hit[1]
+    try:
+        from database import search_cache
+
+        val = await search_cache.get_json(f"meta:{kind}:{vid}")
+    except Exception:  # noqa: BLE001
+        val = None
+    if val:
+        _meta[f"{kind}:{vid}"] = (time.time(), val)
+    return val
+
+
+async def _meta_put(vid: str, kind: str, value):
+    _meta[f"{kind}:{vid}"] = (time.time(), value)
+    if len(_meta) > 2000:
+        _meta.pop(next(iter(_meta)))
+    try:
+        from database import search_cache
+
+        await search_cache.put_json(f"meta:{kind}:{vid}", value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def iso_seconds(value: str) -> int:
     m = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value or "")
     if not m:
@@ -39,6 +115,7 @@ class KeyProblem(Exception):
 
 
 async def _get(path: str, params: dict, key: str) -> dict:
+    _count(path)
     timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=timeout) as s:
         async with s.get(f"{BASE}/{path}", params={**params, "key": key}) as r:
@@ -75,10 +152,7 @@ async def _search_with(key: str, query: str, limit: int) -> list[Track]:
         key,
     )
     ids = [i["id"]["videoId"] for i in data.get("items", []) if i.get("id", {}).get("videoId")]
-    if not ids:  # category 10 (Music) can be too narrow: retry without it
-        data = await _get("search", {"part": "snippet", "q": query, "type": "video", "maxResults": limit}, key)
-        ids = [i["id"]["videoId"] for i in data.get("items", []) if i.get("id", {}).get("videoId")]
-    if not ids:
+    if not ids:  # (no second search without the music category: that would cost another 100 units)
         return []
     details = await _get("videos", {"part": "contentDetails,snippet,statistics", "id": ",".join(ids)}, key)
     tracks = []
@@ -102,10 +176,14 @@ async def _search_with(key: str, query: str, limit: int) -> list[Track]:
 
 async def search(query: str, limit: int = 5) -> list[Track] | None:
     """Search via the API. Returns None when no key could serve the request (caller falls back)."""
+    if _cooling():
+        return None
     keys = await cred.usable_keys()
     for key_id, key in keys:
         try:
-            return await _search_with(key, query, limit)
+            found = await _search_with(key, query, limit)
+            _ok()
+            return found
         except KeyProblem as e:
             if e.kind == "quota":
                 await cred.mark_exhausted(key_id, next_reset())
@@ -115,15 +193,22 @@ async def search(query: str, limit: int = 5) -> list[Track] | None:
                 log.warning("YouTube API key #%s invalid", key_id)
             else:
                 log.warning("YouTube API error (key #%s): %s", key_id, e)
+                _trip()
                 return None
         except Exception as e:
             log.warning("YouTube API request failed: %s", type(e).__name__)
+            _trip()
             return None
     return None
 
 
 async def video(video_id: str) -> Track | None:
     """Title/duration/thumbnail of one video through the API (no yt-dlp, so it works even when YouTube blocks us)."""
+    cached = await _meta_get(video_id, "video")
+    if cached:
+        return Track(**cached)
+    if _cooling():
+        return None
     for key_id, key in await cred.usable_keys():
         try:
             data = await _get("videos", {"part": "contentDetails,snippet", "id": video_id}, key)
@@ -133,9 +218,11 @@ async def video(video_id: str) -> Track | None:
             elif e.kind == "invalid":
                 await cred.mark_invalid(key_id)
             else:
+                _trip()
                 return None
             continue
         except Exception:
+            _trip()
             return None
         items = data.get("items") or []
         if not items:
@@ -143,12 +230,16 @@ async def video(video_id: str) -> Track | None:
         v = items[0]
         sn = v["snippet"]
         thumbs = sn.get("thumbnails", {})
-        return Track(
+        track = Track(
             title=html.unescape(sn.get("title", "Unknown")),
             url=f"https://www.youtube.com/watch?v={video_id}",
             duration=iso_seconds(v["contentDetails"].get("duration", "")),
             thumbnail=(thumbs.get("high") or thumbs.get("default") or {}).get("url", ""),
         )
+        _ok()
+        await _meta_put(video_id, "video", {"title": track.title, "url": track.url, "duration": track.duration,
+                                            "thumbnail": track.thumbnail})
+        return track
     return None
 
 
@@ -172,7 +263,10 @@ async def oembed(video_id: str) -> Track | None:
 
 async def details(video_id: str) -> dict | None:
     """Everything the song page shows: title, length, views, upload time, channel, cover. API first, oEmbed as backup."""
-    for key_id, key in await cred.usable_keys():
+    cached = await _meta_get(video_id, "details")
+    if cached:
+        return cached
+    for key_id, key in ([] if _cooling() else await cred.usable_keys()):
         try:
             data = await _get("videos", {"part": "contentDetails,snippet,statistics", "id": video_id}, key)
         except KeyProblem as e:
@@ -181,20 +275,25 @@ async def details(video_id: str) -> dict | None:
             elif e.kind == "invalid":
                 await cred.mark_invalid(key_id)
             else:
+                _trip()
                 break
             continue
         except Exception:
+            _trip()
             break
         items = data.get("items") or []
         if items:
             v = items[0]
             sn = v["snippet"]
             thumbs = sn.get("thumbnails", {})
-            return {"title": html.unescape(sn.get("title", "Unknown")), "channel": sn.get("channelTitle", ""),
-                    "published": sn.get("publishedAt", ""),
-                    "duration": iso_seconds(v["contentDetails"].get("duration", "")),
-                    "views": int((v.get("statistics") or {}).get("viewCount") or 0),
-                    "thumbnail": (thumbs.get("maxres") or thumbs.get("high") or thumbs.get("default") or {}).get("url", "")}
+            out = {"title": html.unescape(sn.get("title", "Unknown")), "channel": sn.get("channelTitle", ""),
+                   "published": sn.get("publishedAt", ""),
+                   "duration": iso_seconds(v["contentDetails"].get("duration", "")),
+                   "views": int((v.get("statistics") or {}).get("viewCount") or 0),
+                   "thumbnail": (thumbs.get("maxres") or thumbs.get("high") or thumbs.get("default") or {}).get("url", "")}
+            _ok()
+            await _meta_put(video_id, "details", out)
+            return out
         break
     t = await oembed(video_id)
     if not t:

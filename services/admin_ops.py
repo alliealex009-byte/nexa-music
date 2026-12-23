@@ -9,8 +9,8 @@ import config
 from database import credentials as cred
 from database import groups as groups_db
 from database import users as users_db
-from services import (audio_provider, cookie_manager, player, proxy_manager, queue_manager, saavn, sysinfo, ui,
-                      vc_monitor, youtube_api, ytapi, ytdlp_util)
+from services import (audio_provider, cookie_manager, player, proxy_manager, queue_manager, saavn, searchapi, sysinfo, ui,
+                      vc_monitor, vault, youtube_api, ytapi, ytdlp_util)
 from utils.text import esc
 
 KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{30,}")
@@ -412,6 +412,9 @@ async def diagnostics() -> str:
                  "Rebuild the Docker image from the latest repo.")
     lines += yt_res
     lines += api_res
+    if config.SEARCHAPI_URL:
+        lines.append(esc(await searchapi.status_text()))
+    lines.append("🎵 Song vault: " + esc((await vault.describe()).replace("\n", " · ")))
     cookies = [cookie_manager.yt_label(c[0]) if cookie_manager.is_youtube(c[0]) else c[0] for c in await cred.all_cookies()]
     lines.append(f"🍪 Cookies: {esc(', '.join(cookies)) if cookies else 'none'}")
     proxies = await cred.list_proxies()

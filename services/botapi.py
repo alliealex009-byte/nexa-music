@@ -3,8 +3,10 @@
 Used for messages that need newer Bot API features than the MTProto library knows about
 (coloured buttons via `style`, premium-emoji icons via `icon_custom_emoji_id`).
 """
+import asyncio
 import json
 import logging
+import socket
 
 import aiohttp
 
@@ -12,6 +14,10 @@ import config
 
 log = logging.getLogger("botapi")
 _session: aiohttp.ClientSession | None = None
+RETRIES = 2  # extra tries when the connection to Telegram drops (reset / refused / closed by the other side)
+# aiohttp's connection errors, plus the OS ones (the stub used in tests has none of aiohttp's)
+_NET_ERRORS = tuple(c for c in (getattr(aiohttp, "ClientConnectionError", None), getattr(aiohttp, "ClientOSError", None),
+                                ConnectionError) if c)
 
 
 class BotApiError(Exception):
@@ -24,20 +30,25 @@ class BotApiError(Exception):
 def _get_session() -> aiohttp.ClientSession:
     global _session
     if _session is None or _session.closed:
-        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        connector = None
+        if hasattr(aiohttp, "TCPConnector"):
+            # Short keep-alive: routers/NAT on cloud VPSs silently drop idle connections, and re-using such a dead
+            # one is what shows up as "Connection reset by peer". IPv4 only: a half-working IPv6 route to Telegram
+            # fails the same way. Both are switchable (BOT_API_IPV4=0).
+            connector = aiohttp.TCPConnector(family=socket.AF_INET if config.BOT_API_IPV4 else 0, keepalive_timeout=8,
+                                             ttl_dns_cache=300, enable_cleanup_closed=True)
+        _session = aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=30))
     return _session
 
 
-async def call(method: str, files: dict | None = None, **params):
-    """files: {field: (filename, bytes, content_type)} switches to a multipart upload."""
-    url = f"{config.BOT_API_BASE}/bot{config.BOT_TOKEN}/{method}"
+async def _once(url: str, params: dict, files: dict | None):
     if files:
         form = aiohttp.FormData()
         for key, value in params.items():
             form.add_field(key, value if isinstance(value, str) else json.dumps(value))
         for key, (name, data, ctype) in files.items():
             form.add_field(key, data, filename=name, content_type=ctype)
-        request = _get_session().post(url, data=form)
+        request = _get_session().post(url, data=form, timeout=aiohttp.ClientTimeout(total=180))  # uploads take longer
     else:
         request = _get_session().post(url, json=params)
     async with request as r:
@@ -45,9 +56,24 @@ async def call(method: str, files: dict | None = None, **params):
             data = await r.json(content_type=None)
         except Exception:
             raise BotApiError(r.status, "bad response")
+        status = r.status
     if not data.get("ok"):
-        raise BotApiError(data.get("error_code", r.status), data.get("description", ""))
+        raise BotApiError(data.get("error_code", status), data.get("description", ""))
     return data["result"]
+
+
+async def call(method: str, files: dict | None = None, **params):
+    """files: {field: (filename, bytes, content_type)} switches to a multipart upload.
+    A dropped connection is retried (a request that never reached Telegram is safe to send again)."""
+    url = f"{config.BOT_API_BASE}/bot{config.BOT_TOKEN}/{method}"
+    for attempt in range(RETRIES + 1):
+        try:
+            return await _once(url, params, files)
+        except _NET_ERRORS as e:
+            if attempt >= RETRIES:
+                raise
+            log.info("Telegram connection dropped (%s); retry %d/%d", type(e).__name__, attempt + 1, RETRIES)
+            await asyncio.sleep(0.5 * (attempt + 1))
 
 
 async def close():

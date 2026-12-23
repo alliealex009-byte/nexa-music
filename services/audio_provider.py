@@ -9,7 +9,7 @@ import time
 import yt_dlp
 
 import config
-from services import music_search, proxy_manager, saavn, ytapi, ytdlp_util
+from services import music_search, proxy_manager, saavn, vault, ytapi, ytdlp_util
 from services.models import Track
 
 log = logging.getLogger("audio")
@@ -371,7 +371,22 @@ async def prefetch(track: Track):
 
 
 async def get_source(track: Track) -> str | None:
-    """Returns a URL or local path for ffmpeg, or None if the track can't be played."""
+    """Returns a URL or local path for ffmpeg, or None if the track can't be played.
+    Song vault first (a tagged MP3 kept in the private channel), then the normal sources; a song that had to be
+    fetched the normal way is stored in the vault in the background."""
+    key = vault.key_for(track) if vault.enabled() else None
+    if key:
+        path = await vault.fetch(key)
+        if path:
+            track.via = "Song vault"
+            return path
+    src = await _get_source(track)
+    if src and vault.enabled():
+        vault.schedule(track, src)
+    return src
+
+
+async def _get_source(track: Track) -> str | None:
     hit = _warm.pop(track.url, None) if track.url else None
     if hit and time.time() - hit[0] < 1800 and (hit[1].startswith("http") or os.path.exists(hit[1])):
         track.via = hit[2] if len(hit) > 2 else track.via

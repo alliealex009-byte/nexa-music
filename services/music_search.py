@@ -9,7 +9,8 @@ from dataclasses import replace
 import yt_dlp
 
 import config
-from services import link_resolver, saavn, youtube_api, ytapi, ytdlp_util
+from database import search_cache
+from services import link_resolver, saavn, searchapi, youtube_api, ytapi, ytdlp_util
 from services.models import Track
 from utils.text import fmt_duration  # noqa: F401  (re-exported for handlers)
 
@@ -42,31 +43,82 @@ def _ytsearch_work(query: str, limit: int):
 
 
 _cache: "OrderedDict[tuple, tuple[float, list[Track]]]" = OrderedDict()
-CACHE_TTL, CACHE_MAX = 600, 300
+CACHE_TTL, CACHE_MAX = 24 * 3600, 1500  # popular songs are asked again and again: remembered for a day
+FAIL_TTL = 180  # a search that found nothing is not repeated for 3 minutes (no hammering of every source)
+_inflight: dict[tuple, asyncio.Future] = {}  # searches running right now: everyone asking the same shares ONE
+_failed: dict[tuple, float] = {}
 
 
-async def search(query: str, limit: int = 5) -> list[Track]:
-    """Best-effort search; never raises. Results are remembered for 10 minutes (the same song asked again is free)."""
-    key = (" ".join(sorted(re.findall(r"\w+", query.lower()))), limit)
+async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
+    """Best-effort search; never raises. Results are remembered (memory, then the database), so the same song asked
+    again is free. allow_keys=False keeps background work (autoplay, radio) away from the YouTube API keys."""
+    words = " ".join(sorted(re.findall(r"\w+", query.lower())))
+    key = (words, limit)
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
         _cache.move_to_end(key)
         return [replace(t) for t in hit[1]]
-    found = await _search_uncached(query, limit)
+    try:
+        stored = await search_cache.get(f"{words}|{limit}")
+    except Exception:  # noqa: BLE001
+        stored = None
+    if stored:
+        _cache[key] = (time.time(), [replace(t) for t in stored])
+        return stored
+    if time.time() - _failed.get(key, 0.0) < FAIL_TTL:
+        return []
+    running = _inflight.get(key)
+    if running is not None:  # request de-duplication: 100 people asking for the same song cause one search
+        try:
+            return [replace(t) for t in await asyncio.shield(running)]
+        except Exception:  # noqa: BLE001
+            return []
+    fut: asyncio.Future = asyncio.get_event_loop().create_future()
+    _inflight[key] = fut
+    found: list[Track] = []
+    try:
+        found = await _search_uncached(query, limit, allow_keys)
+    finally:
+        _inflight.pop(key, None)
+        if not fut.done():
+            fut.set_result([replace(t) for t in found])
     if found:
         _cache[key] = (time.time(), [replace(t) for t in found])
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
+        try:
+            await search_cache.put(f"{words}|{limit}", found)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        _failed[key] = time.time()
+        if len(_failed) > 2000:
+            _failed.pop(next(iter(_failed)))
     return found
 
 
-async def _search_uncached(query: str, limit: int = 5) -> list[Track]:
+async def _keys_search(query: str, limit: int) -> list[Track] | None:
     try:
-        api = await asyncio.wait_for(youtube_api.search(query, limit), 8)
-    except Exception:
-        api = None
-    if api:
-        return api
+        return await asyncio.wait_for(youtube_api.search(query, limit), 8) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
+    """Order: (keys first, only if the owner chose that) -> own YT API -> yt-dlp -> (keys as backup) -> JioSaavn.
+    A YouTube API search costs 100 quota units (a key has 10,000 a day), so by default the free ways go first."""
+    mode = config.YT_KEYS_MODE if allow_keys else "off"
+    if searchapi.usable():  # the search service: shared cache + de-duplication + its own fallbacks (never blocks us)
+        try:
+            found = await searchapi.search(query, limit, free_only=not allow_keys)
+            if found:
+                return found
+        except Exception:  # noqa: BLE001
+            pass
+    if mode == "first":
+        api = await _keys_search(query, limit)
+        if api:
+            return api
     if ytapi.usable():
         try:
             own = await asyncio.wait_for(ytapi.search(query, limit), 18)
@@ -81,6 +133,10 @@ async def _search_uncached(query: str, limit: int = 5) -> list[Track]:
             return tracks
     except Exception:
         pass
+    if mode == "backup":
+        api = await _keys_search(query, limit)
+        if api:
+            return api
     if config.SAAVN_FALLBACK:
         return await saavn.search(query, limit)
     return []
@@ -305,5 +361,5 @@ async def related(track: Track, limit: int) -> list[Track]:
         except Exception:
             pass
     base = re.sub(r"\(.*?\)|\[.*?\]", "", track.title).strip()
-    found = await search(f"{base} similar songs", limit + 1)
+    found = await search(f"{base} similar songs", limit + 1, allow_keys=False)
     return [t for t in found if t.url != track.url][:limit]

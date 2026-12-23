@@ -63,8 +63,17 @@ async def _send(text: str):
                       link_preview_options={"is_disabled": True})
 
 
+def is_network_error(err: str) -> bool:
+    low = err.lower()
+    return any(w in low for w in ("cannot connect", "connection reset", "connection refused", "timed out", "timeout",
+                                  "server disconnected", "name resolution", "network", "ssl", "temporary failure"))
+
+
 def explain(err: str) -> str:
     low = err.lower()
+    if is_network_error(err):
+        return ("a network hiccup reaching Telegram (the log chat itself is fine) — it is retried automatically, "
+                "run /logger test again in a minute")
     if "chat not found" in low:
         return "chat not found — wrong ID, or this bot was never added to that channel"
     if "not enough rights" in low or "forbidden" in low or "administrator" in low:
@@ -110,6 +119,8 @@ async def event(text: str):
 
         reason = explain(str(e)[:250])
         log.warning("log send to %s failed: %s", target(), reason)
+        if is_network_error(str(e)):
+            return  # a passing connection problem is not a log-chat problem: don't alert the owner about it
         if time.time() - _last_warn > 3600 and target() != config.OWNER_ID:
             _last_warn = time.time()
             try:

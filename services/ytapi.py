@@ -17,9 +17,11 @@ from services.models import Track
 log = logging.getLogger("ytapi")
 
 FAILS_TO_REST = 3
-REST_SECONDS = 300
+REST_SECONDS = 60       # first rest after repeated failures; each further rest in a row doubles (adaptive) ...
+REST_MAX_SECONDS = 900  # ... up to this, and one good answer resets it
 LIMIT_REST_SECONDS = 1800
 _fails = 0
+_streak = 0  # rests in a row without a good answer in between
 _rest_until = 0.0
 last_error = ""
 
@@ -71,9 +73,9 @@ def _fetch(path: str, params: dict, timeout: float, method: str = "GET", body: b
 def _note(exc: YtApiError | None):
     """Track health: 3 real failures in a row (down / timeout / 5xx) rest the API for 5 min; a daily limit for 30 min;
     a rejected key is reported once. A song that simply does not exist (404) is not the API's fault."""
-    global _fails, _rest_until, last_error
+    global _fails, _rest_until, last_error, _streak
     if exc is None:
-        _fails, last_error = 0, ""
+        _fails, _streak, last_error = 0, 0, ""
         return
     last_error = f"{exc.status or 'down'}: {exc.message}"[:120]
     if exc.status in (400, 404):
@@ -88,9 +90,12 @@ def _note(exc: YtApiError | None):
     _fails += 1
     if _fails >= FAILS_TO_REST:
         _fails = 0
-        _rest_until = time.time() + REST_SECONDS
-        log.warning("own YouTube API failing (%s); using built-in yt-dlp for %s min", last_error, REST_SECONDS // 60)
-        _alert(f"🌐 <b>The YouTube API isn't answering</b> ({last_error}). Using the built-in yt-dlp for {REST_SECONDS // 60} min.")
+        _streak += 1
+        secs = min(REST_SECONDS * 2 ** (_streak - 1), REST_MAX_SECONDS)
+        _rest_until = time.time() + secs
+        log.warning("own YouTube API failing (%s); using built-in yt-dlp for %s s", last_error, secs)
+        _alert(f"🌐 <b>The YouTube API isn't answering</b> ({last_error}). Using the built-in yt-dlp for "
+               f"{max(1, secs // 60)} min, then trying it again by itself.")
 
 
 def _alert(text: str):
@@ -144,8 +149,8 @@ async def test() -> str:
             return "❌ The API answered but rejected the key."
         return f"⚠️ The API is up but a search failed ({e.message})."
     n = len(data.get("results") or [])
-    global _rest_until, _fails
-    _rest_until, _fails = 0.0, 0
+    global _rest_until, _fails, _streak
+    _rest_until, _fails, _streak = 0.0, 0, 0
     return (f"✅ Working — search returned {n} result(s) in {time.time() - t0:.1f}s. "
             f"Cache: {health.get('cached_files', '?')} songs, {health.get('cache_mb', '?')} MB · "
             f"cookies {'✅' if health.get('cookies') else '—'} · proxies {health.get('proxies', 0)}.")
@@ -197,6 +202,6 @@ async def diag() -> str:
             return "❌ Own YouTube API: the key was rejected"
         return f"❌ Own YouTube API: not reachable ({e.message}) — the built-in yt-dlp is used"
     ms = int((time.time() - t0) * 1000)
-    state = " · ⏸ resting after errors, yt-dlp is used" if resting() else ""
+    state = f" · ⏸ resting after errors ({last_error or 'unknown'}), yt-dlp is used" if resting() else ""
     return (f"✅ Own YouTube API: reachable ({ms} ms) · {me.get('used_today', 0)} requests today (limit {me.get('daily_limit', '?')}/day) · {me.get('used_total', me.get('used_today', 0))} in total · "
             f"cookies {'✅' if me.get('cookies') else 'none'} · {me.get('cached_files', 0)} songs cached{state}")
