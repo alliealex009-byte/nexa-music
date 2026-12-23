@@ -54,7 +54,7 @@ async def touch(key: str) -> None:
 
 async def stats() -> dict:
     async with connect() as db:
-        cur = await db.execute("SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(plays),0) FROM vault")
+        cur = await db.execute("SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(plays),0) FROM vault WHERE key NOT LIKE 'n:%'")
         n, size, plays = await cur.fetchone()
     return {"songs": n, "bytes": size, "plays": plays}
 
