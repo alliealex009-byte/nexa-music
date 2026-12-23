@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.77"
+VERSION = "6.78"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -113,9 +113,11 @@ SEARCHAPI_TIMEOUT = float(os.getenv("SEARCHAPI_TIMEOUT", "9"))
 VAULT_CHAT_ID = _int("VAULT_CHAT_ID", 0)
 VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
 VAULT_FILL = False  # background filler: owner switches it on with /vault fill on
-VAULT_FILL_WORKERS = 1
-VAULT_FILL_CAP = 300  # songs per day
-VAULT_MAX_SECONDS = _int("VAULT_MAX_SECONDS", 900)  # longer tracks are not stored
+VAULT_FILL_WORKERS = 2
+VAULT_FILL_CAP = 1000  # songs per day
+VAULT_MAX_SECONDS = _int("VAULT_MAX_SECONDS", 5400)  # longer tracks (90 min) are not stored
+VAULT_FADE = os.getenv("VAULT_FADE", "1") != "0"  # soft start (0.8 s) and soft ending (3.5 s) baked into stored songs
+VAULT_SEARCH = True  # search the vault before YouTube/JioSaavn (owner: /vault search on|off)
 VAULT_BITRATE = os.getenv("VAULT_BITRATE", "192k")
 VAULT_MAX_MB = _int("VAULT_MAX_MB", 19)  # Telegram bots can fetch back at most 20 MB
 CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 7 * 86400)  # a song not played for this long leaves the cache
