@@ -1,10 +1,12 @@
 """Newer extras: /sleep (sleep timer)."""
 from pyrogram import Client, filters
 
+import config
+from database import credentials as cred
 from handlers.extras import duration_text, parse_delay
-from services import queue_manager, sleep, ui
+from services import botapi, queue_manager, searchapi, sleep, ui, vault
 from utils.guards import group_cmd
-from utils.permissions import can_control
+from utils.permissions import can_control, is_owner
 
 
 @Client.on_message(filters.command(["sleep", "sleeptimer"]) & filters.group)
@@ -167,7 +169,7 @@ async def radio_cmd(client, message, ctx):
     joining = asyncio.ensure_future(asyncio.wait_for(player.ensure_assistant(chat_id), 30))
     tracks = []
     try:
-        tracks = await asyncio.wait_for(music_search.search(random.choice(queries), 12), 25)
+        tracks = await asyncio.wait_for(music_search.search(random.choice(queries), 12, allow_keys=False), 25)
     except Exception:  # noqa: BLE001
         log.info("radio search failed", exc_info=True)
     tracks = [t for t in tracks if 90 <= (t.duration or 0) <= 600]
@@ -184,3 +186,80 @@ async def radio_cmd(client, message, ctx):
     if status in ("playing", "queued"):
         await groups_db.set_setting(chat_id, "autoplay", True)  # keeps going with related songs afterwards
     await _finish(message, ctx, progress, status, pos, extra, tracks[0])
+
+
+# ------------------------------------------------------------------ taste
+@Client.on_message(filters.command(["taste", "vibe"]) & filters.group)
+@group_cmd
+async def taste_cmd(client, message, ctx):
+    from services import taste
+
+    prof = await taste.for_chat(message.chat.id)
+    if not prof:
+        return await ui.reply(message, f"🎯 <b>Group taste</b>\nNot enough history yet — I learn from the songs people request "
+                                       f"here (about {taste.MIN_PLAYS} so far needed). Keep playing and I'll start matching "
+                                       "autoplay to your vibe!")
+    top = "\n".join(f"{i}. {esc(t)}" for i, (t, _, _, _) in enumerate(prof.songs[:5], 1))
+    on = ctx.settings.get("taste_autoplay", True)
+    await ui.reply(message, "🎯 <b>This group's taste</b>\n\n" + "\n".join(taste.describe(prof)) +
+                   f"\n\n🔥 <b>Most played</b>\n{top}\n\n♾ Autoplay follows this taste: <b>{'on' if on else 'off'}</b> "
+                   "(admins: /settings → Taste autoplay)")
+
+
+@Client.on_message(filters.command(["mytaste"]))
+async def mytaste_cmd(client, message):
+    from services import taste
+
+    if not message.from_user:
+        return
+    prof = await taste.for_user(message.from_user.id)
+    if not prof:
+        return await ui.reply(message, "🎯 No taste yet — request a few songs with /play in a group and I'll learn what you like.")
+    top = "\n".join(f"{i}. {esc(t)}" for i, (t, _, _, _) in enumerate(prof.songs[:5], 1))
+    await ui.reply(message, f"🎯 <b>{esc(message.from_user.first_name)}'s taste</b>\n\n" + "\n".join(taste.describe(prof)) +
+                   f"\n\n🔥 <b>Most played</b>\n{top}\n\n<i>When your song ends and autoplay is on, I also mix in songs you like.</i>")
+
+
+@Client.on_message(filters.command(["vault"]) & filters.private)
+async def vault_cmd(client, message):
+    """Owner only. /vault  |  /vault set <channel id>  |  /vault on|off  |  /vault test"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    args = message.command[1:]
+    if args[:1] == ["set"] and len(args) == 2 and args[1].lstrip("-").isdigit():
+        config.VAULT_CHAT_ID = int(args[1])
+        await cred.set_kv("vault_chat", args[1])
+        return await message.reply_text("✅ Vault channel saved. Make the bot an admin there, then send /vault test and /vault on.")
+    if args[:1] in (["on"], ["off"]):
+        if args[0] == "on" and not config.VAULT_CHAT_ID:
+            return await message.reply_text("Set the channel first: /vault set -100xxxxxxxxxx")
+        config.VAULT_ENABLED = args[0] == "on"
+        await cred.set_kv("vault_on", "1" if config.VAULT_ENABLED else "0")
+    elif args[:1] == ["test"]:
+        try:
+            m = await botapi.call("sendMessage", chat_id=config.VAULT_CHAT_ID, text="✅ Song vault test: the bot can post here.")
+            await botapi.call("deleteMessage", chat_id=config.VAULT_CHAT_ID, message_id=m["message_id"])
+            return await message.reply_text("✅ The bot can post in the vault channel.")
+        except Exception as e:  # noqa: BLE001
+            return await message.reply_text(f"❌ Can't post there: {e}\nMake the bot an admin of the channel.")
+    await message.reply_text("🎵 Song vault\n" + await vault.describe() +
+                             "\n\n/vault set <channel id> · /vault on|off · /vault test")
+
+
+@Client.on_message(filters.command(["searchapi"]) & filters.private)
+async def searchapi_cmd(client, message):
+    """Owner only. /searchapi  |  /searchapi set <url> [key]  |  /searchapi on|off"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    a = message.command[1:]
+    if a[:1] == ["set"] and len(a) >= 2 and a[1].startswith("http"):
+        config.SEARCHAPI_URL, config.SEARCHAPI_KEY = a[1].rstrip("/"), (a[2] if len(a) > 2 else "")
+        config.SEARCHAPI_ENABLED = True
+        await cred.set_kv("searchapi_url", config.SEARCHAPI_URL)
+        await cred.set_kv("searchapi_key", config.SEARCHAPI_KEY)
+        await cred.set_kv("searchapi_on", "1")
+        searchapi._rest_until = 0.0
+    elif a[:1] in (["on"], ["off"]):
+        config.SEARCHAPI_ENABLED = a[0] == "on"
+        await cred.set_kv("searchapi_on", "1" if config.SEARCHAPI_ENABLED else "0")
+    await message.reply_text(await searchapi.status_text() + "\n\n/searchapi set <url> <key> · /searchapi on|off")

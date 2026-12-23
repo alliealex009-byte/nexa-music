@@ -51,7 +51,7 @@ PROMPTS = {
 # ------------------------------------------------------------------ rendering
 async def render(page: str) -> tuple[str, list]:
     if page == "keys":
-        return await ops.keys_overview(), kb.keys_menu(await cred.list_keys())
+        return await ops.keys_overview(), kb.keys_menu(await cred.list_keys(), config.YT_KEYS_MODE)
     if page == "proxies":
         return await ops.proxies_overview(), kb.proxies_menu(await cred.list_proxies())
     if page == "cookies":
@@ -85,7 +85,8 @@ async def render(page: str) -> tuple[str, list]:
         return "💎 <b>Premium users</b>\nGrant or revoke premium (more playlists).", kb.premium_menu()
     return (
         f"🛠 <b>{esc(config.BOT_NAME)} — owner panel</b>\nEverything you can manage lives here. Pick a tool:",
-        kb.home(logchat.enabled(), config.ENABLE_VPLAY, config.SAAVN_FIRST, config.MAINTENANCE),
+        kb.home(logchat.enabled(), config.ENABLE_VPLAY, config.SAAVN_FIRST, config.MAINTENANCE,
+                config.VAULT_ENABLED),
     )
 
 
@@ -210,6 +211,12 @@ async def own_cb(client, q):
         config.ENABLE_VPLAY = not config.ENABLE_VPLAY
         await cred.set_kv("vplay_enabled", "1" if config.ENABLE_VPLAY else "0")
         return await _answer(q, page("home"), "Video play " + ("on" if config.ENABLE_VPLAY else "off"))
+    elif area == "vault":
+        if not config.VAULT_ENABLED and not config.VAULT_CHAT_ID:
+            return await _answer(q, page("home"), "Set the channel first: send /vault set <channel id> (add the bot as admin)")
+        config.VAULT_ENABLED = not config.VAULT_ENABLED
+        await cred.set_kv("vault_on", "1" if config.VAULT_ENABLED else "0")
+        return await _answer(q, page("home"), "Song vault " + ("on" if config.VAULT_ENABLED else "off"))
     elif area == "saavn":
         config.SAAVN_FIRST = not config.SAAVN_FIRST
         await cred.set_kv("saavn_first", "1" if config.SAAVN_FIRST else "0")
@@ -220,6 +227,11 @@ async def own_cb(client, q):
     elif area == "k":
         if act == "add":
             return await _answer(q, _prompt(q, "addkey"))
+        if act == "mode":
+            order = ["backup", "first", "off"]
+            config.YT_KEYS_MODE = order[(order.index(config.YT_KEYS_MODE) + 1) % 3] if config.YT_KEYS_MODE in order else "backup"
+            await cred.set_kv("yt_keys_mode", config.YT_KEYS_MODE)
+            return await _answer(q, page("keys"), "Keys: " + {"backup": "backup only", "first": "first", "off": "off"}[config.YT_KEYS_MODE])
         if act == "rm" and arg.isdigit():
             await cred.remove_key(int(arg))
         elif act == "all":
