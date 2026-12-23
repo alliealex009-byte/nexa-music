@@ -9,7 +9,7 @@ from database import connect
 
 log = logging.getLogger("vault")
 _COLS = ("key", "song_id", "file_id", "file_unique_id", "chat_id", "message_id", "title", "artist", "duration",
-         "size", "source", "plays", "created")
+         "size", "source", "plays", "created", "thumb")
 
 
 def _row(r) -> dict | None:
@@ -50,6 +50,18 @@ async def touch(key: str) -> None:
     async with connect() as db:
         await db.execute("UPDATE vault SET plays = plays + 1 WHERE key=?", (key,))
         await db.commit()
+
+
+async def search(words: list[str], limit: int = 5) -> list[dict]:
+    """Stored songs whose title+artist contain every word (most played first). Alias rows are skipped."""
+    if not words:
+        return []
+    where = " AND ".join("LOWER(COALESCE(title,'') || ' ' || COALESCE(artist,'')) LIKE ?" for _ in words)
+    args = [f"%{w.lower()}%" for w in words]
+    async with connect() as db:
+        cur = await db.execute(f"SELECT {','.join(_COLS)} FROM vault WHERE key NOT LIKE 'n:%' AND {where} "
+                               "ORDER BY plays DESC, created DESC LIMIT ?", (*args, limit))
+        return [_row(r) for r in await cur.fetchall()]
 
 
 async def stats() -> dict:

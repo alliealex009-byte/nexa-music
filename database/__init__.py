@@ -110,6 +110,29 @@ CREATE TABLE IF NOT EXISTS search_cache (
     ts INTEGER,
     data TEXT
 );
+CREATE TABLE IF NOT EXISTS dj_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    track_key TEXT,
+    title TEXT,
+    event TEXT,
+    frac REAL,
+    ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS dj_events_chat ON dj_events(chat_id, ts);
+CREATE INDEX IF NOT EXISTS dj_events_user ON dj_events(user_id, ts);
+CREATE TABLE IF NOT EXISTS dj_profiles (
+    user_id INTEGER PRIMARY KEY,
+    data TEXT,
+    optout INTEGER DEFAULT 0,
+    updated INTEGER
+);
+CREATE TABLE IF NOT EXISTS dj_groups (
+    chat_id INTEGER PRIMARY KEY,
+    data TEXT,
+    updated INTEGER
+);
 CREATE TABLE IF NOT EXISTS vault (
     key TEXT PRIMARY KEY,
     song_id TEXT,
@@ -169,6 +192,9 @@ async def init_db():
         cur = await db.execute("PRAGMA table_info(helper_sessions)")
         if "proxy" not in {row[1] for row in await cur.fetchall()}:
             await db.execute("ALTER TABLE helper_sessions ADD COLUMN proxy TEXT")
+        cur = await db.execute("PRAGMA table_info(vault)")
+        if "thumb" not in {row[1] for row in await cur.fetchall()}:
+            await db.execute("ALTER TABLE vault ADD COLUMN thumb TEXT")
         cur = await db.execute("SELECT value FROM kv WHERE key = 'defaults_v8'")
         if not await cur.fetchone():  # one time: silent + delete commands on; auto-delete and autoplay off
             await db.execute("UPDATE groups SET silent = 1, delete_commands = 1, auto_delete = 0, autoplay = 0")

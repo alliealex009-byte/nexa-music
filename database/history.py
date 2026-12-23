@@ -89,3 +89,11 @@ async def top_global(days: int = 14, limit: int = 60):
         cur = await db.execute("SELECT title, COUNT(*) c FROM plays WHERE ts>? AND user_id != 0 GROUP BY LOWER(title) "
                                "ORDER BY c DESC LIMIT ?", (int(time.time()) - days * 86400, limit))
         return [r[0] for r in await cur.fetchall()]
+
+
+async def recent_chat(chat_id: int, hours: int = 12, limit: int = 150):
+    """(title, url) of what this chat played lately - survives restarts, unlike the in-memory 'played' lists."""
+    async with connect() as db:
+        cur = await db.execute("SELECT title, url FROM plays WHERE chat_id=? AND ts>? ORDER BY ts DESC LIMIT ?",
+                               (chat_id, int(time.time()) - hours * 3600, limit))
+        return [(r[0] or "", r[1] or "") for r in await cur.fetchall()]
