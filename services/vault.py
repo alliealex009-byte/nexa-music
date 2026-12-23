@@ -70,32 +70,61 @@ def _safe(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", key)
 
 
-def _path(key: str) -> str:
-    return os.path.join(config.CACHE_DIR, f"vt_{_safe(key)}.mp3")
+def _path(sid: str) -> str:
+    return os.path.join(config.CACHE_DIR, f"vt_{_safe(sid)}.mp3")
+
+
+_ALIAS_STOP = {"the", "a", "an", "and", "of", "full", "song", "video", "official", "lyrical", "lyrics", "audio", "hd", "4k", "new", "feat", "ft"}
+
+
+def alias_key(title: str) -> str | None:
+    """'n:<hash>' of the song's name words, so a song stored from JioSaavn is also found when someone plays the YouTube
+    upload of the same song (and the other way round). Needs 2+ significant words; the caller also checks the length."""
+    import hashlib
+    song, _artist = split_title(title)
+    words = sorted({w for w in re.sub(r"[^\w\s]", " ", song.lower()).split() if len(w) > 1 and w not in _ALIAS_STOP})
+    if len(words) < 2 and not (words and len(words[0]) >= 6):
+        return None
+    return "n:" + hashlib.sha1(" ".join(words).encode()).hexdigest()[:14]
+
+
+async def lookup(track: Track) -> str | None:
+    """Local path of this song from the vault by its own key, else by the same-song alias (length within 5 s)."""
+    key = key_for(track)
+    if key:
+        path = await fetch(key)
+        if path:
+            return path
+    ak = alias_key(track.title)
+    if ak:
+        rec = await db.get(ak)
+        if rec and (not track.duration or not rec.get("duration") or abs(rec["duration"] - track.duration) <= 5):
+            return await fetch(ak)
+    return None
 
 
 # ------------------------------------------------------------------------------------------------ play from vault
 async def fetch(key: str) -> str | None:
     """Local path of the stored MP3 for `key` (downloaded from Telegram if needed), or None when not stored/failed."""
-    path = _path(key)
+    rec = await db.get(key)
+    if not rec or not rec.get("file_id"):
+        return None
+    path = _path(rec.get("song_id") or key)
     if os.path.exists(path) and os.path.getsize(path) > 1024:
         os.utime(path)
         await db.touch(key)
         status["served"] += 1
         return path
-    running = _fetching.get(key)
+    running = _fetching.get(path)
     if running is not None:
         return await asyncio.shield(running)
-    fut = asyncio.ensure_future(_download(key, path))
-    _fetching[key] = fut
-    fut.add_done_callback(lambda _f, k=key: _fetching.pop(k, None))
+    fut = asyncio.ensure_future(_download(key, rec, path))
+    _fetching[path] = fut
+    fut.add_done_callback(lambda _f, k=path: _fetching.pop(k, None))
     return await asyncio.shield(fut)
 
 
-async def _download(key: str, path: str) -> str | None:
-    rec = await db.get(key)
-    if not rec or not rec.get("file_id"):
-        return None
+async def _download(key: str, rec: dict, path: str) -> str | None:
     try:
         info = await botapi.call("getFile", file_id=rec["file_id"])
         url = f"{config.BOT_API_BASE}/file/bot{config.BOT_TOKEN}/{info['file_path']}"
@@ -185,7 +214,7 @@ async def _run(*args: str, timeout: int = 180) -> tuple[int, str]:
     return p.returncode or 0, (err or b"").decode(errors="replace")[-300:]
 
 
-async def convert(src: str, out: str, title: str, artist: str, cover: bytes | None, duration: int = 0) -> None:
+async def convert(src: str, out: str, title: str, artist: str, cover: bytes | None, duration: int = 0, nice: bool = False) -> None:
     """src (file or URL) -> MP3 with ID3 title/artist/comment and the cover embedded."""
     cover_path = ""
     work = os.path.dirname(out)
@@ -193,7 +222,7 @@ async def convert(src: str, out: str, title: str, artist: str, cover: bytes | No
         cover_path = os.path.join(work, "cover.jpg")
         with open(cover_path, "wb") as f:
             f.write(cover)
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", src]
+    cmd = (["nice", "-n", "15"] if nice and shutil.which("nice") else []) + ["ffmpeg", "-y", "-v", "error", "-i", src]
     if cover_path:
         cmd += ["-i", cover_path, "-map", "0:a:0", "-map", "1:v:0", "-c:v", "mjpeg",
                 "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)", "-disposition:v", "attached_pic"]
@@ -206,7 +235,7 @@ async def convert(src: str, out: str, title: str, artist: str, cover: bytes | No
         raise RuntimeError(f"ffmpeg failed ({code}): {err.strip()[-120:]}")
 
 
-async def store(key: str, track: Track, src: str) -> dict | None:
+async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
     title, artist = split_title(track.title)
     if track.source == "youtube" and not artist and " - " not in track.title:
         artist = ""
@@ -219,7 +248,7 @@ async def store(key: str, track: Track, src: str) -> dict | None:
             except Exception:  # noqa: BLE001
                 cover = None
         out = os.path.join(work, "song.mp3")
-        await convert(src, out, title, artist or "Unknown", cover, track.duration)
+        await convert(src, out, title, artist or "Unknown", cover, track.duration, nice)
         size = os.path.getsize(out)
         if size > config.VAULT_MAX_MB * 1048576:
             raise RuntimeError(f"too large ({size / 1048576:.0f} MB)")
@@ -241,9 +270,12 @@ async def store(key: str, track: Track, src: str) -> dict | None:
                "artist": artist, "duration": int(track.duration or au.get("duration") or 0), "size": size,
                "source": track.source}
         await db.put(rec)
+        ak = alias_key(track.title)  # the same song under another source's key
+        if ak and not await db.get(ak):
+            await db.put({**rec, "key": ak})
         # the converted file is also what we keep in the cache: next play on this VPS needs no download at all
         os.makedirs(config.CACHE_DIR, exist_ok=True)
-        shutil.copyfile(out, _path(key))
+        shutil.copyfile(out, _path(sid))
         status["stored"] += 1
         return rec
     finally:
@@ -259,4 +291,5 @@ async def describe() -> str:
     return (f"{'✅ ON' if enabled() else '⛔ OFF'} · channel {config.VAULT_CHAT_ID or 'not set'}\n"
             f"Songs stored: {s['songs']} · {s['bytes'] / 1048576:.0f} MB · played from vault {s['plays']}×\n"
             f"This run: stored {status['stored']}, served {status['served']}, failed {status['failed']}"
-            + (f"\nLast error: {status['last_error']}" if status["last_error"] else ""))
+            + (f"\nLast error: {status['last_error']}" if status["last_error"] else "")
+            + "\n" + __import__("services.vault_filler", fromlist=["describe"]).describe())

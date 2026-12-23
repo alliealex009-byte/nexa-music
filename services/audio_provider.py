@@ -374,9 +374,8 @@ async def get_source(track: Track) -> str | None:
     """Returns a URL or local path for ffmpeg, or None if the track can't be played.
     Song vault first (a tagged MP3 kept in the private channel), then the normal sources; a song that had to be
     fetched the normal way is stored in the vault in the background."""
-    key = vault.key_for(track) if vault.enabled() else None
-    if key:
-        path = await vault.fetch(key)
+    if vault.enabled() and not track.video:
+        path = await vault.lookup(track)
         if path:
             track.via = "Song vault"
             return path
