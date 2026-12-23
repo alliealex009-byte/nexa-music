@@ -1,0 +1,4 @@
+# Only what the service really needs. FastAPI/redis-py/prometheus_client are NOT used: the service is standard-library Python.
+yt-dlp
+# optional: only when MONGO_URL is set (the catalogue then lives in MongoDB instead of SQLite)
+pymongo>=4.9
