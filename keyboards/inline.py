@@ -92,6 +92,7 @@ def player_controls(more: bool = False, loop: str = "off", muted: bool = False, 
          b("♾ Autoplay: " + ("on" if autoplay else "off"), "ctl:autoplay", emoji="autoplay")],
         [b("❤️ Add to my favorites", "ctl:fav", style="success")],
         [b("🗳 Vote skip", "ctl:vote", style="primary")],
+    ] + ([[b("👍", "djf:like"), b("👎", "djf:dis"), b("🔁", "djf:rep"), b("🎵 Similar", "djf:sim")]] if config.SMART_DJ_ENABLED else []) + [
         [b("⬅️ Back", "ctl:back", emoji="back"), b("❌ Close", "close", style="danger", emoji="close")],
     ]
 
