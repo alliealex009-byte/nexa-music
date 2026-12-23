@@ -230,6 +230,19 @@ async def vault_cmd(client, message):
         config.VAULT_CHAT_ID = int(args[1])
         await cred.set_kv("vault_chat", args[1])
         return await message.reply_text("✅ Vault channel saved. Make the bot an admin there, then send /vault test and /vault on.")
+    if args[:1] == ["fill"]:
+        sub = args[1:]
+        if sub[:1] in (["on"], ["off"]):
+            config.VAULT_FILL = sub[0] == "on"
+            await cred.set_kv("vf_on", "1" if config.VAULT_FILL else "0")
+        elif len(sub) == 2 and sub[0] == "workers" and sub[1].isdigit():
+            config.VAULT_FILL_WORKERS = max(1, min(int(sub[1]), 3))
+            await cred.set_kv("vf_workers", str(config.VAULT_FILL_WORKERS))
+        elif len(sub) == 2 and sub[0] == "cap" and sub[1].isdigit():
+            config.VAULT_FILL_CAP = max(10, min(int(sub[1]), 5000))
+            await cred.set_kv("vf_cap", str(config.VAULT_FILL_CAP))
+        return await message.reply_text("🎵 " + __import__("services.vault_filler", fromlist=["x"]).describe() +
+                                        "\n\n/vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>")
     if args[:1] in (["on"], ["off"]):
         if args[0] == "on" and not config.VAULT_CHAT_ID:
             return await message.reply_text("Set the channel first: /vault set -100xxxxxxxxxx")
@@ -243,7 +256,7 @@ async def vault_cmd(client, message):
         except Exception as e:  # noqa: BLE001
             return await message.reply_text(f"❌ Can't post there: {e}\nMake the bot an admin of the channel.")
     await message.reply_text("🎵 Song vault\n" + await vault.describe() +
-                             "\n\n/vault set <channel id> · /vault on|off · /vault test")
+                             "\n\n/vault set <channel id> · /vault on|off · /vault test · /vault fill on|off")
 
 
 @Client.on_message(filters.command(["searchapi"]) & filters.private)
