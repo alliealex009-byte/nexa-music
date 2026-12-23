@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.76"
+VERSION = "6.77"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -112,6 +112,9 @@ SEARCHAPI_TIMEOUT = float(os.getenv("SEARCHAPI_TIMEOUT", "9"))
 # Song vault: songs are stored as tagged MP3 in a private channel and played from there next time (owner panel / /vault)
 VAULT_CHAT_ID = _int("VAULT_CHAT_ID", 0)
 VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
+VAULT_FILL = False  # background filler: owner switches it on with /vault fill on
+VAULT_FILL_WORKERS = 1
+VAULT_FILL_CAP = 300  # songs per day
 VAULT_MAX_SECONDS = _int("VAULT_MAX_SECONDS", 900)  # longer tracks are not stored
 VAULT_BITRATE = os.getenv("VAULT_BITRATE", "192k")
 VAULT_MAX_MB = _int("VAULT_MAX_MB", 19)  # Telegram bots can fetch back at most 20 MB

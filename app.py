@@ -6,7 +6,7 @@ from pytgcalls import PyTgCalls
 
 import config
 from database import init_db
-from services import alerts, audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, searchapi, ui, vc_monitor
+from services import alerts, audio_provider, botapi, commands_menu, helpers, logchat, mongo_backup, player, proxy_manager, searchapi, ui, vault_filler, vc_monitor
 from services.recovery import start_watchdog
 from utils.logging_config import setup_logging
 
@@ -120,6 +120,9 @@ async def main():
     if _vc and _vc.lstrip("-").isdigit():
         config.VAULT_CHAT_ID = int(_vc)
     config.VAULT_ENABLED = (await _cred.get_kv("vault_on")) == "1"
+    config.VAULT_FILL = (await _cred.get_kv("vf_on")) == "1"
+    config.VAULT_FILL_WORKERS = int((await _cred.get_kv("vf_workers")) or config.VAULT_FILL_WORKERS)
+    config.VAULT_FILL_CAP = int((await _cred.get_kv("vf_cap")) or config.VAULT_FILL_CAP)
     _hp = await _cred.get_kv("helper_proxy")  # owner-panel switch for helper proxies
     if _hp in ("0", "1"):
         config.HELPER_USE_PROXY = _hp == "1"
@@ -160,6 +163,7 @@ async def main():
     start_watchdog(bot)
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
+    vault_filler.start()
     asyncio.get_event_loop().create_task(searchapi.maintenance_loop(lambda: len(player._clock)))
     asyncio.get_event_loop().create_task(player.assignment_saver())
     loop = asyncio.get_event_loop()
