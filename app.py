@@ -165,6 +165,7 @@ async def main():
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
     vault_filler.start()
+    asyncio.get_event_loop().create_task(_dj_housekeeping())
     asyncio.get_event_loop().create_task(searchapi.maintenance_loop(lambda: len(player._clock)))
     asyncio.get_event_loop().create_task(player.assignment_saver())
     loop = asyncio.get_event_loop()
@@ -189,3 +190,15 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.get_event_loop().run_until_complete(main())
+
+
+async def _dj_housekeeping():
+    """Smart DJ keeps events only for DJ_RETENTION_DAYS."""
+    from database import dj as _dj
+
+    while True:
+        try:
+            await _dj.purge(config.DJ_RETENTION_DAYS)
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(86400)

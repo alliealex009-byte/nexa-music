@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.78"
+VERSION = "6.79"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -109,6 +109,18 @@ SEARCHAPI_URL = os.getenv("SEARCHAPI_URL", "").strip()
 SEARCHAPI_KEY = os.getenv("SEARCHAPI_KEY", "").strip()
 SEARCHAPI_ENABLED = bool(SEARCHAPI_URL)
 SEARCHAPI_TIMEOUT = float(os.getenv("SEARCHAPI_TIMEOUT", "9"))
+# Smart DJ (off until switched on: SMART_DJ_ENABLED=true, then /smartdj in each group)
+SMART_DJ_ENABLED = os.getenv("SMART_DJ_ENABLED", "false").lower() in ("1", "true", "yes")
+DJ_WEIGHTS = (float(os.getenv("DJ_W_HOST", "0.5")), float(os.getenv("DJ_W_GROUP", "0.3")), float(os.getenv("DJ_W_MOOD", "0.2")))
+DJ_DISCOVERY = float(os.getenv("DJ_DISCOVERY", "0.15"))  # share of picks that may be new to the group
+DJ_EVENT_WEIGHTS = {"favourite": 5.0, "replay": 4.0, "like": 3.0, "complete": 1.0, "skip": -2.0, "dislike": -4.0}
+DJ_HALF_LIFE_DAYS = float(os.getenv("DJ_HALF_LIFE_DAYS", "30"))
+DJ_RETENTION_DAYS = int(os.getenv("DJ_RETENTION_DAYS", "90"))
+DJ_LLM_URL = os.getenv("DJ_LLM_URL", "")  # optional: any OpenAI-compatible /chat/completions endpoint
+DJ_LLM_KEY = os.getenv("DJ_LLM_KEY", "")
+DJ_LLM_MODEL = os.getenv("DJ_LLM_MODEL", "")
+DJ_LLM_TIMEOUT = float(os.getenv("DJ_LLM_TIMEOUT", "6"))
+GAPLESS = os.getenv("GAPLESS", "1") != "0"  # start the next song a moment early so the soft ending flows into it
 # Song vault: songs are stored as tagged MP3 in a private channel and played from there next time (owner panel / /vault)
 VAULT_CHAT_ID = _int("VAULT_CHAT_ID", 0)
 VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
