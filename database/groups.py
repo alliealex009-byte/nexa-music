@@ -17,6 +17,7 @@ DEFAULTS = {
     "lyrics": False,  # show the Lyrics button and allow /lyrics in this group
     "karaoke": False,  # live lyric line on the now-playing card
     "welcome": False,  # welcome card for new members
+    "taste_autoplay": True,  # autoplay also follows what this group plays most
     "vc_alerts": False,  # short "joined / left the voice chat" alerts that delete themselves
     "join_accept": False,  # approve join requests automatically once the member passed the DM verification
 }

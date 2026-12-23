@@ -105,6 +105,26 @@ CREATE TABLE IF NOT EXISTS reminders (
     due INTEGER,
     text TEXT
 );
+CREATE TABLE IF NOT EXISTS search_cache (
+    key TEXT PRIMARY KEY,
+    ts INTEGER,
+    data TEXT
+);
+CREATE TABLE IF NOT EXISTS vault (
+    key TEXT PRIMARY KEY,
+    song_id TEXT,
+    file_id TEXT,
+    file_unique_id TEXT,
+    chat_id INTEGER,
+    message_id INTEGER,
+    title TEXT,
+    artist TEXT,
+    duration INTEGER,
+    size INTEGER,
+    source TEXT,
+    plays INTEGER DEFAULT 0,
+    created INTEGER
+);
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -130,6 +150,7 @@ GROUP_COLUMNS = {
     "welcome": "INTEGER DEFAULT 0",
     "join_accept": "INTEGER DEFAULT 0",
     "vc_alerts": "INTEGER DEFAULT 0",
+    "taste_autoplay": "INTEGER DEFAULT 1",
     "kind": "TEXT DEFAULT 'group'",
 }
 

@@ -1,0 +1,91 @@
+"""The song vault index: which songs are already stored in the private channel, and their Telegram file ids.
+SQLite is the live copy; every record is mirrored to MongoDB (collection `vault`) when MONGO_URL is set, and a
+lookup that misses locally asks MongoDB too, so a wiped VPS still finds its songs."""
+import logging
+import time
+
+import config
+from database import connect
+
+log = logging.getLogger("vault")
+_COLS = ("key", "song_id", "file_id", "file_unique_id", "chat_id", "message_id", "title", "artist", "duration",
+         "size", "source", "plays", "created")
+
+
+def _row(r) -> dict | None:
+    return dict(zip(_COLS, r)) if r else None
+
+
+async def get(key: str) -> dict | None:
+    async with connect() as db:
+        cur = await db.execute(f"SELECT {','.join(_COLS)} FROM vault WHERE key=?", (key,))
+        rec = _row(await cur.fetchone())
+    if rec is None and config.MONGO_URL:
+        rec = await _mongo_get(key)
+        if rec:
+            await put(rec, mirror=False)
+    return rec
+
+
+async def put(rec: dict, mirror: bool = True) -> None:
+    rec = {**{c: None for c in _COLS}, **rec}
+    rec["created"] = rec["created"] or int(time.time())
+    rec["plays"] = rec["plays"] or 0
+    async with connect() as db:
+        await db.execute(f"INSERT OR REPLACE INTO vault ({','.join(_COLS)}) VALUES ({','.join('?' * len(_COLS))})",
+                         tuple(rec[c] for c in _COLS))
+        await db.commit()
+    if mirror and config.MONGO_URL:
+        await _mongo_put(rec)
+
+
+async def forget(key: str) -> None:
+    """A stored file that Telegram no longer finds (channel cleaned out): drop the record so it is stored again."""
+    async with connect() as db:
+        await db.execute("DELETE FROM vault WHERE key=?", (key,))
+        await db.commit()
+
+
+async def touch(key: str) -> None:
+    async with connect() as db:
+        await db.execute("UPDATE vault SET plays = plays + 1 WHERE key=?", (key,))
+        await db.commit()
+
+
+async def stats() -> dict:
+    async with connect() as db:
+        cur = await db.execute("SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(plays),0) FROM vault")
+        n, size, plays = await cur.fetchone()
+    return {"songs": n, "bytes": size, "plays": plays}
+
+
+async def _mongo_col():
+    from pymongo import AsyncMongoClient
+
+    global _client
+    if _client is None:
+        _client = AsyncMongoClient(config.MONGO_URL, serverSelectionTimeoutMS=6000, connectTimeoutMS=6000)
+    return _client[config.MONGO_DB]["vault"]
+
+
+_client = None
+
+
+async def _mongo_get(key: str) -> dict | None:
+    try:
+        doc = await (await _mongo_col()).find_one({"_id": key})
+    except Exception as e:  # noqa: BLE001
+        log.info("Mongo vault lookup failed: %s", type(e).__name__)
+        return None
+    if not doc:
+        return None
+    doc["key"] = doc.pop("_id")
+    return {c: doc.get(c) for c in _COLS}
+
+
+async def _mongo_put(rec: dict) -> None:
+    try:
+        doc = {c: rec[c] for c in _COLS if c != "key"}
+        await (await _mongo_col()).update_one({"_id": rec["key"]}, {"$set": doc}, upsert=True)
+    except Exception as e:  # noqa: BLE001
+        log.info("Mongo vault write failed: %s", type(e).__name__)

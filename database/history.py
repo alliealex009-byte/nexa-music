@@ -69,3 +69,23 @@ async def top_listeners(chat_id: int, days: int = 30, limit: int = 3):
             "SELECT MAX(user_name), COUNT(*) c FROM plays WHERE chat_id=? AND ts>? AND user_id>0 "
             "GROUP BY user_id ORDER BY c DESC LIMIT ?", (chat_id, int(time.time()) - days * 86400, limit))
         return [(r[0] or "User", r[1]) for r in await cur.fetchall()]
+
+
+async def taste_rows(chat_id: int = 0, user_id: int = 0, days: int = 60, limit: int = 200):
+    """(title, url, duration, times requested, last time) for one chat or one person. Autoplay's own songs (user 0) are
+    left out, so a taste profile learns only from what people chose."""
+    where, arg = ("chat_id=?", chat_id) if chat_id else ("user_id=?", user_id)
+    async with connect() as db:
+        cur = await db.execute(
+            f"SELECT MAX(title), url, MAX(duration), COUNT(*), MAX(ts) FROM plays WHERE {where} AND ts>? AND user_id>0 "
+            "AND url != '' GROUP BY url ORDER BY COUNT(*) DESC, MAX(ts) DESC LIMIT ?",
+            (arg, int(time.time()) - days * 86400, limit))
+        return [(r[0], r[1], r[2] or 0, r[3], r[4]) for r in await cur.fetchall()]
+
+
+async def top_global(days: int = 14, limit: int = 60):
+    """The most played song titles across every group (what the search service pre-indexes)."""
+    async with connect() as db:
+        cur = await db.execute("SELECT title, COUNT(*) c FROM plays WHERE ts>? AND user_id != 0 GROUP BY LOWER(title) "
+                               "ORDER BY c DESC LIMIT ?", (int(time.time()) - days * 86400, limit))
+        return [r[0] for r in await cur.fetchall()]
