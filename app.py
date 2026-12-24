@@ -124,6 +124,8 @@ async def main():
     config.VAULT_FILL = (await _cred.get_kv("vf_on")) == "1"
     config.VAULT_FILL_WORKERS = int((await _cred.get_kv("vf_workers")) or config.VAULT_FILL_WORKERS)
     config.VAULT_FILL_CAP = int((await _cred.get_kv("vf_cap")) or config.VAULT_FILL_CAP)
+    config.VAULT_FILL_WINDOW = (await _cred.get_kv("vf_window")) or config.VAULT_FILL_WINDOW
+    config.VAULT_FILL_PACE = float((await _cred.get_kv("vf_pace")) or config.VAULT_FILL_PACE)
     _hp = await _cred.get_kv("helper_proxy")  # owner-panel switch for helper proxies
     if _hp in ("0", "1"):
         config.HELPER_USE_PROXY = _hp == "1"
@@ -165,6 +167,8 @@ async def main():
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
     vault_filler.start()
+    from services import vault as _vault
+    asyncio.get_event_loop().create_task(_vault.sync_loop())
     asyncio.get_event_loop().create_task(_dj_housekeeping())
     asyncio.get_event_loop().create_task(searchapi.maintenance_loop(lambda: len(player._clock)))
     asyncio.get_event_loop().create_task(player.assignment_saver())
@@ -188,10 +192,6 @@ async def main():
         await h.client.stop()
 
 
-if __name__ == "__main__":
-    asyncio.get_event_loop().run_until_complete(main())
-
-
 async def _dj_housekeeping():
     """Smart DJ keeps events only for DJ_RETENTION_DAYS."""
     from database import dj as _dj
@@ -202,3 +202,7 @@ async def _dj_housekeeping():
         except Exception:  # noqa: BLE001
             pass
         await asyncio.sleep(86400)
+
+
+if __name__ == "__main__":
+    asyncio.get_event_loop().run_until_complete(main())

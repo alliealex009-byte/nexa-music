@@ -1,0 +1,95 @@
+"""Second-VPS worker: only fills the SAME vault channel, nothing else.
+
+No voice chats, no Telegram user accounts, no commands. It has its own bot (an admin of the vault channel), takes
+trending Hindi / Bollywood / Bhojpuri songs of the last three years from JioSaavn, converts them to tagged MP3 with a
+cover and posts them to the channel.
+
+No duplicates: both bots share one MongoDB index (the same MONGO_URL). Before every song the worker asks that index
+(same key, or the same song under another source), and every song it stores is written there, where the main bot sees
+it and plays it by reading the channel post.
+
+Run:  docker compose -f docker-compose.worker.yml up -d --build
+"""
+import asyncio
+import logging
+import os
+import sys
+import time
+
+import config
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+log = logging.getLogger("vault_worker")
+
+REPORT_EVERY = 6 * 3600  # one short status message to the owner every 6 hours
+
+
+def check_setup() -> str:
+    if not config.BOT_TOKEN:
+        return "BOT_TOKEN is empty (use the worker bot's token)."
+    if not config.VAULT_CHAT_ID:
+        return "VAULT_CHAT_ID is empty (the same channel id the main bot uses)."
+    if not config.MONGO_URL:
+        return ("MONGO_URL is empty. Both bots must share one MongoDB (free Atlas M0 is fine) so no song is stored twice. "
+                "Put the same MONGO_URL and MONGO_DB in the main bot's .env too.")
+    return ""
+
+
+async def _report():
+    from services import botapi, vault, vault_filler
+
+    while True:
+        await asyncio.sleep(REPORT_EVERY)
+        if not config.OWNER_ID:
+            continue
+        try:
+            s = vault_filler.status
+            await botapi.call("sendMessage", chat_id=config.OWNER_ID, disable_notification=True,
+                              text=f"🛠 Vault worker\nStored since start: {s['stored']} (today {s['today']})\n"
+                                   f"Already there: {s['skipped']} · failed: {s['failed']} · waiting: {s['queued']}\n"
+                                   f"Hours: {vault_filler.window_text()}" + (f"\nPaused: {s['paused']}" if s["paused"] else "")
+                                   + (f"\nLast error: {s['last_error']}" if s["last_error"] else "")
+                                   + f"\nVault status: {vault.status}")
+        except Exception as e:  # noqa: BLE001 (the owner may not have pressed Start on this bot yet)
+            log.info("status message not sent: %s", type(e).__name__)
+
+
+async def main():
+    problem = check_setup()
+    if problem:
+        log.error("%s", problem)
+        sys.exit(2)
+    from database import init_db
+    from services import botapi, vault, vault_filler
+
+    await init_db()
+    config.WORKER_MODE = True
+    config.VAULT_ENABLED = True
+    config.VAULT_FILL = True
+    config.VAULT_SEARCH = False
+    config.VAULT_MAX_SECONDS = min(config.VAULT_MAX_SECONDS, 780)  # stays under the 19 MB the bot HTTP API can send
+    config.VAULT_FILL_WORKERS = max(1, min(int(os.getenv("VAULT_FILL_WORKERS", "2")), 3))
+    config.VAULT_FILL_CAP = int(os.getenv("VAULT_FILL_CAP", "1500"))
+    config.VAULT_FILL_WINDOW = os.getenv("VAULT_FILL_WINDOW", "always")  # a dedicated machine: all day, slowly
+    config.VAULT_FILL_PACE = float(os.getenv("VAULT_FILL_PACE", "10"))
+    if not vault.enabled():
+        log.error("ffmpeg is missing or the vault settings are incomplete")
+        sys.exit(2)
+    try:
+        me = await botapi.call("getMe")
+        log.info("worker bot @%s -> vault channel %s (index: MongoDB %s)", me.get("username"), config.VAULT_CHAT_ID, config.MONGO_DB)
+    except Exception as e:  # noqa: BLE001
+        log.error("worker bot token not accepted: %s", e)
+        sys.exit(2)
+    vault_filler.start()
+    asyncio.ensure_future(_report())
+    started = time.time()
+    while True:  # keep the process alive; the filler tasks do the work
+        await asyncio.sleep(300)
+        s = vault_filler.status
+        log.info("up %dh · stored %s (today %s) · there already %s · failed %s · waiting %s%s", (time.time() - started) // 3600,
+                 s["stored"], s["today"], s["skipped"], s["failed"], s["queued"], f" · {s['paused']}" if s["paused"] else "")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

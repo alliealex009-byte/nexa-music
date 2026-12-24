@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.79"
+VERSION = "6.80"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -109,8 +109,8 @@ SEARCHAPI_URL = os.getenv("SEARCHAPI_URL", "").strip()
 SEARCHAPI_KEY = os.getenv("SEARCHAPI_KEY", "").strip()
 SEARCHAPI_ENABLED = bool(SEARCHAPI_URL)
 SEARCHAPI_TIMEOUT = float(os.getenv("SEARCHAPI_TIMEOUT", "9"))
-# Smart DJ (off until switched on: SMART_DJ_ENABLED=true, then /smartdj in each group)
-SMART_DJ_ENABLED = os.getenv("SMART_DJ_ENABLED", "false").lower() in ("1", "true", "yes")
+# Smart DJ (on by default; every group starts with it on, admins can switch it off with /smartdj)
+SMART_DJ_ENABLED = os.getenv("SMART_DJ_ENABLED", "true").lower() in ("1", "true", "yes")
 DJ_WEIGHTS = (float(os.getenv("DJ_W_HOST", "0.5")), float(os.getenv("DJ_W_GROUP", "0.3")), float(os.getenv("DJ_W_MOOD", "0.2")))
 DJ_DISCOVERY = float(os.getenv("DJ_DISCOVERY", "0.15"))  # share of picks that may be new to the group
 DJ_EVENT_WEIGHTS = {"favourite": 5.0, "replay": 4.0, "like": 3.0, "complete": 1.0, "skip": -2.0, "dislike": -4.0}
@@ -127,6 +127,9 @@ VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
 VAULT_FILL = False  # background filler: owner switches it on with /vault fill on
 VAULT_FILL_WORKERS = 2
 VAULT_FILL_CAP = 1000  # songs per day
+VAULT_FILL_WINDOW = os.getenv("VAULT_FILL_WINDOW", "1-4")  # Indian hours in which the filler works ("1-4" = 01:00-04:00 IST, "always" = all day, slowly)
+VAULT_FILL_PACE = float(os.getenv("VAULT_FILL_PACE", "8"))  # seconds a worker rests between songs (slow on purpose: no blocking)
+WORKER_MODE = os.getenv("WORKER_MODE", "0").lower() in ("1", "true", "yes")  # second VPS: vault_worker.py
 VAULT_MAX_SECONDS = _int("VAULT_MAX_SECONDS", 5400)  # longer tracks (90 min) are not stored
 VAULT_FADE = os.getenv("VAULT_FADE", "1") != "0"  # soft start (0.8 s) and soft ending (3.5 s) baked into stored songs
 VAULT_SEARCH = True  # search the vault before YouTube/JioSaavn (owner: /vault search on|off)
