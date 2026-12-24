@@ -6,6 +6,7 @@ Used for messages that need newer Bot API features than the MTProto library know
 import asyncio
 import json
 import logging
+import re
 import socket
 
 import aiohttp
@@ -69,6 +70,14 @@ async def call(method: str, files: dict | None = None, **params):
     for attempt in range(RETRIES + 1):
         try:
             return await _once(url, params, files)
+        except BotApiError as e:
+            # Telegram's own rate limit: wait as long as it says and try again (a few times), instead of failing the song
+            if e.code != 429 or attempt >= RETRIES + 2:
+                raise
+            m = re.search(r"retry after (\d+)", e.description or "")
+            wait = min(int(m.group(1)) if m else 10, 120) + 1
+            log.info("Telegram asked to slow down; waiting %ss", wait)
+            await asyncio.sleep(wait)
         except _NET_ERRORS as e:
             if attempt >= RETRIES:
                 raise

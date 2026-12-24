@@ -135,7 +135,9 @@ async def _touch(key: str):
 async def _download(key: str, rec: dict, path: str) -> str | None:
     try:
         os.makedirs(config.CACHE_DIR, exist_ok=True)
-        if (rec.get("size") or 0) > BOT_API_LIMIT:
+        if rec.get("bot") and rec["bot"] != BOT_ID:
+            await _mtproto_download(rec, path, by_message=True)  # stored by the worker bot: read the channel post instead
+        elif (rec.get("size") or 0) > BOT_API_LIMIT:
             await _mtproto_download(rec, path)  # Telegram's bot HTTP API stops at 20 MB; the bot's normal connection does not
         else:
             info = await botapi.call("getFile", file_id=rec["file_id"])
@@ -161,15 +163,44 @@ async def _download(key: str, rec: dict, path: str) -> str | None:
     return path
 
 
+async def sync_loop():
+    """Songs the worker bot stored (shared MongoDB index) become searchable here too, without waiting for a lookup."""
+    from database import credentials as cred
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            if not config.MONGO_URL or config.WORKER_MODE:
+                await asyncio.sleep(1800)
+                continue
+            since = int((await cred.get_kv("vault_sync")) or 0)
+            while True:
+                recs = await db.mongo_pull(since)
+                for r in recs:
+                    if not await db.get_local(r["key"]):
+                        await db.put(r, mirror=False)
+                    since = max(since, int(r.get("created") or 0))
+                await cred.set_kv("vault_sync", str(since))
+                if len(recs) < 500:
+                    break
+        except Exception as e:  # noqa: BLE001
+            log.info("vault sync failed: %s", type(e).__name__)
+        await asyncio.sleep(1800)
+
+
 BOT_API_LIMIT = 19 * 1048576
+BOT_ID = (config.BOT_TOKEN or "").split(":")[0]  # file ids only work for the bot that made them
 
 
-async def _mtproto_download(rec: dict, path: str) -> None:
+async def _mtproto_download(rec: dict, path: str, by_message: bool = False) -> None:
     from services import ui
 
     if ui._bot is None:
         raise RuntimeError("bot connection not ready")
-    got = await ui._bot.download_media(rec["file_id"], file_name=path + ".part")
+    target = rec["file_id"]
+    if by_message:  # another bot's file id is useless here, but this bot (channel admin) can open the same post
+        target = await ui._bot.get_messages(rec["chat_id"], rec["message_id"])
+    got = await ui._bot.download_media(target, file_name=path + ".part")
     if not got or not os.path.exists(got):
         raise RuntimeError("download returned nothing")
     os.replace(got, path)
@@ -350,7 +381,7 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
         rec = {"key": key, "song_id": sid, "file_id": file_id, "file_unique_id": uid,
                "chat_id": config.VAULT_CHAT_ID, "message_id": mid, "title": title,
                "artist": artist, "duration": int(track.duration or 0), "size": size,
-               "source": track.source, "thumb": cover_url or track.thumbnail or ""}
+               "source": track.source, "thumb": cover_url or track.thumbnail or "", "bot": BOT_ID}
         await db.put(rec)
         ak = alias_key(track.title)  # the same song under another source's key
         if ak and not await db.get(ak):

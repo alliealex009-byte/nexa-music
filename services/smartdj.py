@@ -70,6 +70,8 @@ async def group(chat_id: int) -> dict:
             st = await db.get_group(chat_id)
         except Exception:  # noqa: BLE001
             st = {}
+        if not st:
+            st = {"enabled": True}   # groups that never touched the setting start with the DJ on
         _state[chat_id] = st
     return st
 
@@ -386,6 +388,8 @@ async def _rank(chat_id: int, last: Track, candidates: list[Track]) -> list[Trac
     disc = float(st.get("discovery", config.DJ_DISCOVERY))
     gprof = await taste.for_chat(chat_id)
     recent_a = _recent_artists[chat_id][-3:]
+    if not (hp or gprof or active or moods):
+        return candidates  # nothing learned about this group yet: keep autoplay's own order (cached songs first)
     scored = []
     for t in candidates:
         f = estimate(t.title)

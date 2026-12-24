@@ -9,6 +9,7 @@ channel ahead of time, so they play fast everywhere without any search/download 
 import asyncio
 import datetime
 import logging
+import random
 import time
 
 import config
@@ -21,7 +22,11 @@ from services.models import Track
 log = logging.getLogger("vault_filler")
 
 BUSY_CHATS = 8  # pause while this many voice chats are playing: the music comes first
-PACE = 2.5  # seconds a worker rests between songs
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+MAX_TRIES = 2  # a song that fails this many times is skipped (it is not tried again and again)
+SONG_TIMEOUT = 420  # one song (download + convert + upload) never blocks a worker longer than this
+_bad: dict[str, int] = {}
+_cool = {"until": 0.0, "step": 0}  # shared back-off when JioSaavn / Telegram say "too many requests"
 
 SEEDS = {
     "Bollywood": ["arijit singh best songs", "atif aslam hits", "shreya ghoshal hits", "neha kakkar songs", "badshah songs",
@@ -67,8 +72,62 @@ def all_seeds() -> list[str]:
     return out
 
 
+def worker_seeds() -> list[str]:
+    """Second-VPS worker: what has been trending in the last three years in Hindi / Bollywood / Bhojpuri."""
+    months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+    kinds = ["top 50", "trending", "latest", "romantic", "sad", "party", "dj remix", "superhit", "viral", "new", "lofi", "dance"]
+    now = datetime.datetime.now(IST)
+    years = [now.year, now.year - 1, now.year - 2]
+    per_genre = []
+    for g in ("hindi", "bollywood", "bhojpuri"):
+        lst = [f"{g} {k} songs {y}" for y in years for k in kinds]
+        lst += [f"{g} songs {m} {y}" for y in years for m in months]
+        lst += [f"{g} movie songs {y}" for y in years] + [f"{g} wedding songs {y}" for y in years]
+        per_genre.append(lst)
+    out = []
+    for i in range(max(len(x) for x in per_genre)):
+        out += [x[i] for x in per_genre if i < len(x)]
+    return out
+
+
+def seed_list() -> list[str]:
+    return worker_seeds() if config.WORKER_MODE else all_seeds()
+
+
 def _today() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    return datetime.datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def in_window(now: datetime.datetime | None = None) -> bool:
+    """True when the filler may work: inside the Indian-time window (default 01:00-04:00), or any time with 'always'."""
+    w = (config.VAULT_FILL_WINDOW or "always").lower()
+    if w == "always":
+        return True
+    try:
+        a, b = (int(x) % 24 for x in w.split("-"))
+    except ValueError:
+        return True
+    h = (now or datetime.datetime.now(IST)).hour
+    return a <= h < b if a < b else (h >= a or h < b)  # also works for windows past midnight, like 23-3
+
+
+def window_text() -> str:
+    w = (config.VAULT_FILL_WINDOW or "always").lower()
+    return "all day (slowly)" if w == "always" else f"{w.replace('-', ':00-')}:00 IST"
+
+
+def _rate_limited(text: str) -> bool:
+    t = (text or "").lower()
+    return any(x in t for x in ("429", "too many", "rate", "blocked", "forbidden", "403", "retry after"))
+
+
+async def _wait_window():
+    while config.VAULT_FILL and not in_window():
+        status["paused"] = f"waiting for the night window ({window_text()})"
+        await asyncio.sleep(60)
+    while time.time() < _cool["until"]:
+        status["paused"] = "cooling down after a rate limit"
+        await asyncio.sleep(10)
 
 
 def _busy() -> bool:
@@ -97,6 +156,12 @@ async def _produce(q: asyncio.Queue, seed: str):
         status["queued"] = q.qsize()
 
 
+def _back_off():
+    """Everybody rests, longer each time in a row (1, 2, 4 ... 15 minutes), so a limit is never hammered."""
+    _cool["step"] = min(_cool["step"] + 1, 5)
+    _cool["until"] = time.time() + min(900, 30 * 2 ** _cool["step"])
+
+
 async def _worker(q: asyncio.Queue, n: int):
     global _day
     while config.VAULT_FILL and vault.enabled():
@@ -108,6 +173,7 @@ async def _worker(q: asyncio.Queue, n: int):
             continue
         status["queued"] = q.qsize()
         try:
+            await _wait_window()
             while _busy() and config.VAULT_FILL:
                 status["paused"] = "many voice chats active"
                 await asyncio.sleep(30)
@@ -119,35 +185,42 @@ async def _worker(q: asyncio.Queue, n: int):
                 await asyncio.sleep(600)
                 continue
             key = vault.key_for(t)
-            if await vault.already_stored(key, t):
+            if _bad.get(key, 0) >= MAX_TRIES or await vault.already_stored(key, t):
                 continue
             url = await saavn.stream_url(t.url[6:])
             if not url:
+                _bad[key] = _bad.get(key, 0) + 1
                 status["failed"] += 1
+                _back_off()
                 continue
-            rec = await vault.store(key, t, url, nice=True)  # ffmpeg at low priority: live plays keep their CPU
+            rec = await asyncio.wait_for(vault.store(key, t, url, nice=True), SONG_TIMEOUT)  # ffmpeg at low priority
             if rec:
                 status["stored"] += 1
                 status["today"] += 1
+                _cool["step"] = 0
         except Exception as e:  # noqa: BLE001
+            _bad[vault.key_for(t) or t.title] = _bad.get(vault.key_for(t) or t.title, 0) + 1
             status["failed"] += 1
             status["last_error"] = f"{type(e).__name__}: {e}"[:140]
             log.info("fill failed: %s", status["last_error"])
+            if _rate_limited(status["last_error"]):
+                _back_off()
             await asyncio.sleep(5)
-        await asyncio.sleep(PACE)
+        await asyncio.sleep(config.VAULT_FILL_PACE * (0.8 + 0.4 * random.random()))
 
 
 async def run():
     """Supervisor: top plays of your groups first, then the rotating seeds, forever (until switched off)."""
     status["running"] = True
     pos = int((await cred.get_kv("vf_pos")) or 0)
-    seeds = all_seeds()
-    first = True
+    seeds = seed_list()
+    first = not config.WORKER_MODE
     while True:
         if not (config.VAULT_FILL and vault.enabled()):
             status["paused"] = "off"
             await asyncio.sleep(60)
             continue
+        await _wait_window()
         status["paused"] = ""
         q: asyncio.Queue = asyncio.Queue(maxsize=60)
         workers = [asyncio.ensure_future(_worker(q, i)) for i in range(max(1, min(config.VAULT_FILL_WORKERS, 3)))]
@@ -183,7 +256,8 @@ def start():
 
 def describe() -> str:
     s = status
-    return (f"Filler: {'ON' if config.VAULT_FILL else 'OFF'} · workers {config.VAULT_FILL_WORKERS} · cap {config.VAULT_FILL_CAP}/day\n"
+    return (f"Filler: {'ON' if config.VAULT_FILL else 'OFF'} · workers {config.VAULT_FILL_WORKERS} · cap {config.VAULT_FILL_CAP}/day"
+            f" · hours {window_text()} · pace {config.VAULT_FILL_PACE:g}s\n"
             f"Filled {s['stored']} (today {s['today']}) · already there {s['skipped']} · failed {s['failed']} · waiting {s['queued']}\n"
             f"Now: {s['seed'] or '-'}" + (f" · paused: {s['paused']}" if s["paused"] else "")
             + (f"\nLast error: {s['last_error']}" if s["last_error"] else ""))
