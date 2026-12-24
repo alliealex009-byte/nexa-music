@@ -57,7 +57,8 @@ def split_title(title: str) -> tuple[str, str]:
     """(song, artist) from a YouTube / JioSaavn title; artist '' when it can't be told.
     'Fallin For You - Shrey Singhal | Official Video' -> song first (titles with | are 'Song - Artist');
     'Arijit Singh - Tum Hi Ho' -> artist first; 'Song | HD Video Song | Movie ...' -> the first part is the song."""
-    t = re.sub(r"\s*[\(\[](official|lyric|lyrics|audio|video|hd|4k)[^\)\]]*[\)\]]", "", title or "", flags=re.I).strip()
+    t = re.sub(r"\s*[\(\[](official|lyric|lyrics|audio|video|hd|4k)[^\)\]]*[\)\]]", "", title or "", flags=re.I)
+    t = re.sub(r"\s*#\S+", "", t).strip()  # '#Video #Power Star ...' hashtags are not part of the name
     piped = " | " in t or "|" in t
     head = t.split("|")[0].strip() if piped else t
     head = _NOISE.sub("", head).strip(" -|") or head
@@ -432,9 +433,13 @@ async def search(query: str, limit: int = 5) -> list[Track]:
     if not words or len(words) > 8 or query.strip().startswith(("http://", "https://")):
         return []
     try:
-        return [_track_of(r) for r in await db.search(words, limit)]
+        rows = await db.search(words, max(limit * 6, 30))
     except Exception:  # noqa: BLE001
         return []
+    from services import relevance
+
+    ranked = relevance.rank(query, rows, key=lambda r: (r.get("title") or "", r.get("artist") or ""))
+    return [_track_of(r) for sc, r in ranked if sc >= relevance.GOOD][:limit]  # most played only among real matches
 
 
 async def details(video_id: str) -> dict | None:

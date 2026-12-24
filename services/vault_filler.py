@@ -10,6 +10,7 @@ import asyncio
 import datetime
 import logging
 import random
+import re
 import time
 
 import config
@@ -47,7 +48,18 @@ SEEDS = {
                  "latest bhojpuri songs", "bhojpuri dj songs", "bhojpuri holi songs", "bhojpuri chhath songs", "bhojpuri romantic songs",
                  "alka jha bhojpuri songs", "khushboo jain bhojpuri songs"],
 }
-status = {"running": False, "stored": 0, "skipped": 0, "failed": 0, "today": 0, "seed": "", "paused": "", "last_error": "", "queued": 0}
+_JUNK = re.compile(
+    r"\b(podcast|episode|chalisa|aarti|bhajan|doha|mantra|kirtan|katha|jaap|stotram|shlok|sloka|ringtone|pravachan|sermon|"
+    r"audiobook|asmr|stand.?up|comedy)\b|^\s*(pb\d|ep\s?\d)|\b[a-z]{1,3}\d{1,3}\s+[a-z]\d{1,3}\b", re.I)
+
+
+def junk(t: Track) -> bool:
+    """Things the JioSaavn search returns that are not songs people ask for (podcast episodes, prayers, 'Pb1 S41')."""
+    name = f"{t.title} {getattr(t, 'artist', '') or ''}"
+    return bool(_JUNK.search(name)) or len((t.title or "").strip()) < 2
+
+
+status = {"running": False, "stored": 0, "skipped": 0, "failed": 0, "today": 0, "seed": "", "paused": "", "last_error": "", "queued": 0, "now": "", "gb_month": 0.0}
 _day = ""
 _task: asyncio.Task | None = None
 
@@ -56,7 +68,7 @@ def _charts() -> dict[str, list[str]]:
     """'Top hits' style searches per genre and year, so the filler also covers what is popular, not only named artists."""
     out = {}
     for g in ("bollywood", "punjabi", "haryanvi", "bhojpuri"):
-        q = [f"top 50 {g} songs", f"{g} trending songs", f"{g} all time hits", f"best of {g} songs", f"{g} new songs",
+        q = [f"top hits {g} songs", f"{g} trending songs", f"{g} all time hits", f"best of {g} songs", f"{g} new songs",
              f"{g} romantic hits", f"{g} sad songs", f"{g} party hits", f"old {g} songs", f"{g} superhit songs"]
         q += [f"{g} hits {y}" for y in range(2026, 2009, -1)]
         out[g] = q
@@ -75,7 +87,7 @@ def all_seeds() -> list[str]:
 def worker_seeds() -> list[str]:
     """Second-VPS worker: what has been trending in the last three years in Hindi / Bollywood / Bhojpuri."""
     months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
-    kinds = ["top 50", "trending", "latest", "romantic", "sad", "party", "dj remix", "superhit", "viral", "new", "lofi", "dance"]
+    kinds = ["top hits", "trending", "latest", "romantic", "sad", "party", "dj remix", "superhit", "viral", "new", "lofi", "dance"]
     now = datetime.datetime.now(IST)
     years = [now.year, now.year - 1, now.year - 2]
     per_genre = []
@@ -147,13 +159,30 @@ async def _produce(q: asyncio.Queue, seed: str):
         return
     for t in found:
         key = vault.key_for(t)
-        if not key or (t.duration and not 60 <= t.duration <= config.VAULT_MAX_SECONDS):
+        if not key or (t.duration and not 90 <= t.duration <= config.VAULT_MAX_SECONDS) or junk(t):
             continue
         if await vault.already_stored(key, t):  # also the same song stored from another source
             status["skipped"] += 1
             continue
         await q.put(t)
         status["queued"] = q.qsize()
+
+
+async def _count_bandwidth(size: int):
+    """Everything the filler moves in a month (download + upload) is counted; VAULT_FILL_GB_MONTH stops it before a data cap."""
+    month = datetime.datetime.now(IST).strftime("%Y-%m")
+    try:
+        used = float((await cred.get_kv(f"vf_bw_{month}")) or 0) + size * 2 / 1e9
+        await cred.set_kv(f"vf_bw_{month}", f"{used:.4f}")
+        status["gb_month"] = used
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _wait_budget():
+    while config.VAULT_FILL and config.VAULT_FILL_GB_MONTH and status["gb_month"] >= config.VAULT_FILL_GB_MONTH:
+        status["paused"] = f"monthly data budget reached ({config.VAULT_FILL_GB_MONTH:g} GB)"
+        await asyncio.sleep(600)
 
 
 def _back_off():
@@ -174,6 +203,7 @@ async def _worker(q: asyncio.Queue, n: int):
         status["queued"] = q.qsize()
         try:
             await _wait_window()
+            await _wait_budget()
             while _busy() and config.VAULT_FILL:
                 status["paused"] = "many voice chats active"
                 await asyncio.sleep(30)
@@ -193,11 +223,14 @@ async def _worker(q: asyncio.Queue, n: int):
                 status["failed"] += 1
                 _back_off()
                 continue
+            _song, _artist = vault.split_title(t.title)
+            status["now"] = f"{_song[:60]} — {_artist or '?'}"[:90]
             rec = await asyncio.wait_for(vault.store(key, t, url, nice=True), SONG_TIMEOUT)  # ffmpeg at low priority
             if rec:
                 status["stored"] += 1
                 status["today"] += 1
                 _cool["step"] = 0
+                await _count_bandwidth(rec.get("size") or 0)
         except Exception as e:  # noqa: BLE001
             _bad[vault.key_for(t) or t.title] = _bad.get(vault.key_for(t) or t.title, 0) + 1
             status["failed"] += 1
@@ -212,6 +245,10 @@ async def _worker(q: asyncio.Queue, n: int):
 async def run():
     """Supervisor: top plays of your groups first, then the rotating seeds, forever (until switched off)."""
     status["running"] = True
+    try:
+        status["gb_month"] = float((await cred.get_kv(f"vf_bw_{datetime.datetime.now(IST).strftime('%Y-%m')}")) or 0)
+    except ValueError:
+        pass
     pos = int((await cred.get_kv("vf_pos")) or 0)
     seeds = seed_list()
     first = not config.WORKER_MODE
@@ -259,5 +296,6 @@ def describe() -> str:
     return (f"Filler: {'ON' if config.VAULT_FILL else 'OFF'} · workers {config.VAULT_FILL_WORKERS} · cap {config.VAULT_FILL_CAP}/day"
             f" · hours {window_text()} · pace {config.VAULT_FILL_PACE:g}s\n"
             f"Filled {s['stored']} (today {s['today']}) · already there {s['skipped']} · failed {s['failed']} · waiting {s['queued']}\n"
-            f"Now: {s['seed'] or '-'}" + (f" · paused: {s['paused']}" if s["paused"] else "")
+            f"Now storing: {s['now'] or '-'}\nSearching: {s['seed'] or '-'}"
+            + (f"\nData this month: {s['gb_month']:.1f} GB" + (f" of {config.VAULT_FILL_GB_MONTH:g}" if config.VAULT_FILL_GB_MONTH else "") if s["gb_month"] else "") + (f" · paused: {s['paused']}" if s["paused"] else "")
             + (f"\nLast error: {s['last_error']}" if s["last_error"] else ""))

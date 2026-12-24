@@ -1,5 +1,6 @@
 """Search and link resolution: YouTube Data API -> yt-dlp search -> JioSaavn."""
 import asyncio
+import logging
 import math
 import re
 import time
@@ -10,10 +11,11 @@ import yt_dlp
 
 import config
 from database import search_cache
-from services import link_resolver, saavn, searchapi, youtube_api, ytapi, ytdlp_util
+from services import link_resolver, relevance, saavn, searchapi, youtube_api, ytapi, ytdlp_util
 from services.models import Track
 from utils.text import fmt_duration  # noqa: F401  (re-exported for handlers)
 
+log = logging.getLogger("search")
 URL_RE = re.compile(r"^https?://\S+$", re.I)
 YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
 
@@ -82,7 +84,7 @@ async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Tr
         _inflight.pop(key, None)
         if not fut.done():
             fut.set_result([replace(t) for t in found])
-    if found:
+    if found and relevance.score(query, found[0].title) >= relevance.GOOD:  # a doubtful answer is not remembered for a day
         _cache[key] = (time.time(), [replace(t) for t in found])
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
@@ -90,6 +92,8 @@ async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Tr
             await search_cache.put(f"{words}|{limit}", found)
         except Exception:  # noqa: BLE001
             pass
+    elif found:
+        pass
     else:
         _failed[key] = time.time()
         if len(_failed) > 2000:
@@ -104,50 +108,84 @@ async def _keys_search(query: str, limit: int) -> list[Track] | None:
         return None
 
 
+def _verdict(query: str, found: list[Track]) -> tuple[float, list[Track]]:
+    """(best score, results best-match first). The source's own order is kept among equal matches."""
+    ranked = relevance.rank(query, found)
+    return (ranked[0][0] if ranked else 0.0), [t for _, t in ranked]
+
+
 async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
-    """Order: (keys first, only if the owner chose that) -> own YT API -> yt-dlp -> (keys as backup) -> JioSaavn.
-    A YouTube API search costs 100 quota units (a key has 10,000 a day), so by default the free ways go first."""
+    """Order: vault -> search service -> (keys first, only if the owner chose that) -> own YT API -> yt-dlp -> (keys as
+    backup) -> JioSaavn. A source whose best answer does not really match the words typed does not end the search:
+    the next one is asked, and in the end the best match of all wins. A YouTube API search costs 100 quota units
+    (a key has 10,000 a day), so by default the free ways go first."""
     mode = config.YT_KEYS_MODE if allow_keys else "off"
+    best: tuple[float, list[Track], str] = (-1.0, [], "")
+    started = time.monotonic()
+
+    def hurry() -> bool:
+        """After 9 s of asking around, stop and play the best answer so far (a slow source must not stall the group)."""
+        return bool(best[1]) and time.monotonic() - started > 9
+
+    def take(source: str, found: list[Track] | None) -> list[Track] | None:
+        """Returns the final answer when this source's match is good, else remembers it as a fallback."""
+        nonlocal best
+        if not found:
+            return None
+        sc, ordered = _verdict(query, found)
+        if sc >= relevance.GOOD:
+            log.info("search %r -> %s (match %.2f): %s", query[:60], source, sc, ordered[0].title[:70])
+            return ordered
+        if sc > best[0]:
+            best = (sc, ordered, source)
+        return None
+
     try:  # songs already in the vault: found with no API call at all
         from services import vault
 
-        stored = await vault.search(query, limit)
-        if stored:
-            return stored
+        got = take("vault", await vault.search(query, limit))
+        if got:
+            return got
     except Exception:  # noqa: BLE001
         pass
     if searchapi.usable():  # the search service: shared cache + de-duplication + its own fallbacks (never blocks us)
         try:
-            found = await searchapi.search(query, limit, free_only=not allow_keys)
-            if found:
-                return found
+            got = take("search service", await searchapi.search(query, limit, free_only=not allow_keys))
+            if got:
+                return got
         except Exception:  # noqa: BLE001
             pass
-    if mode == "first":
-        api = await _keys_search(query, limit)
-        if api:
-            return api
-    if ytapi.usable():
+    if mode == "first" and not hurry():
+        got = take("YouTube API key", await _keys_search(query, limit))
+        if got:
+            return got
+    if ytapi.usable() and not hurry():
         try:
-            own = await asyncio.wait_for(ytapi.search(query, limit), 18)
-            if own:
-                return own
+            got = take("own YouTube API", await asyncio.wait_for(ytapi.search(query, limit), 18))
+            if got:
+                return got
         except Exception:  # noqa: BLE001
             pass
     try:
+        if hurry():
+            raise TimeoutError
         info, _ = await asyncio.wait_for(ytdlp_util.run(_ytsearch_work(query, limit)), 20)
-        tracks = [t for t in (_entry_to_track(e) for e in (info.get("entries") or [])) if t]
-        if tracks:
-            return tracks
+        got = take("yt-dlp", [t for t in (_entry_to_track(e) for e in (info.get("entries") or [])) if t])
+        if got:
+            return got
     except Exception:
         pass
-    if mode == "backup":
-        api = await _keys_search(query, limit)
-        if api:
-            return api
-    if config.SAAVN_FALLBACK:
-        return await saavn.search(query, limit)
-    return []
+    if mode == "backup" and not hurry():
+        got = take("YouTube API key", await _keys_search(query, limit))
+        if got:
+            return got
+    if config.SAAVN_FALLBACK and not hurry():
+        got = take("JioSaavn", await saavn.search(query, limit))
+        if got:
+            return got
+    if best[1]:
+        log.info("search %r -> best guess from %s (match %.2f): %s", query[:60], best[2], best[0], best[1][0].title[:70])
+    return best[1]
 
 
 def _url_work(url: str, flat: bool):
