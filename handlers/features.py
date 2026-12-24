@@ -35,6 +35,7 @@ async def sleep_cmd(client, message, ctx):
 
 
 # ------------------------------------------------------------------ request approval
+import re  # noqa: E402
 import asyncio  # noqa: E402
 import logging  # noqa: E402
 import secrets  # noqa: E402
@@ -238,11 +239,19 @@ async def vault_cmd(client, message):
         elif len(sub) == 2 and sub[0] == "workers" and sub[1].isdigit():
             config.VAULT_FILL_WORKERS = max(1, min(int(sub[1]), 3))
             await cred.set_kv("vf_workers", str(config.VAULT_FILL_WORKERS))
+        elif len(sub) == 2 and sub[0] == "window":
+            w = sub[1].lower()
+            if w == "always" or re.fullmatch(r"\d{1,2}-\d{1,2}", w):
+                config.VAULT_FILL_WINDOW = w
+                await cred.set_kv("vf_window", w)
+        elif len(sub) == 2 and sub[0] == "pace" and sub[1].replace(".", "", 1).isdigit():
+            config.VAULT_FILL_PACE = max(2.0, min(float(sub[1]), 120.0))
+            await cred.set_kv("vf_pace", str(config.VAULT_FILL_PACE))
         elif len(sub) == 2 and sub[0] == "cap" and sub[1].isdigit():
             config.VAULT_FILL_CAP = max(10, min(int(sub[1]), 5000))
             await cred.set_kv("vf_cap", str(config.VAULT_FILL_CAP))
         return await message.reply_text("🎵 " + __import__("services.vault_filler", fromlist=["x"]).describe() +
-                                        "\n\n/vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>")
+                                        "\n\n/vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>\n/vault fill window 1-4 (Indian hours) | always · /vault fill pace <seconds between songs>")
     if args[:1] == ["gapless"] and args[1:2] in (["on"], ["off"]):
         config.GAPLESS = args[1] == "on"
         return await message.reply_text(f"〰️ Gapless hand-over: {'ON' if config.GAPLESS else 'OFF'} (until the next restart; set GAPLESS=0 in the environment to keep it off)")
