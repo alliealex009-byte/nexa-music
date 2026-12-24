@@ -45,6 +45,26 @@ async def put(rec: dict, mirror: bool = True) -> None:
         await _mongo_put(rec)
 
 
+async def all_titles() -> list[tuple[str, str, str]]:
+    async with connect() as db:
+        cur = await db.execute("SELECT key, COALESCE(title,''), COALESCE(artist,'') FROM vault WHERE key NOT LIKE 'n:%'")
+        return await cur.fetchall()
+
+
+async def forget_many(keys: list[str]) -> None:
+    """Drop records (and their same-song alias rows) here and in the shared MongoDB. Posts in the channel stay."""
+    async with connect() as db:
+        for k in keys:
+            await db.execute("DELETE FROM vault WHERE key LIKE 'n:%' AND file_id IN (SELECT file_id FROM vault WHERE key=?)", (k,))
+            await db.execute("DELETE FROM vault WHERE key=?", (k,))
+        await db.commit()
+    if config.MONGO_URL:
+        try:
+            await (await _mongo_col()).delete_many({"_id": {"$in": keys}})
+        except Exception as e:  # noqa: BLE001
+            log.info("Mongo vault delete failed: %s", type(e).__name__)
+
+
 async def forget(key: str) -> None:
     """A stored file that Telegram no longer finds (channel cleaned out): drop the record so it is stored again."""
     async with connect() as db:
