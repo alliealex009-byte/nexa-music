@@ -26,14 +26,27 @@ def sender_id(message) -> int | None:
     return message.from_user.id if message.from_user else None
 
 
+_admin_cache: dict[tuple[int, int], tuple[float, bool]] = {}
+ADMIN_TTL, NOT_ADMIN_TTL = 90.0, 20.0  # a button press must not wait for a Telegram round trip every time
+
+
 async def is_admin(client, chat_id: int, user_id: int) -> bool:
     if is_owner(user_id):
         return True
+    import time as _t
+
+    hit = _admin_cache.get((chat_id, user_id))
+    if hit and _t.monotonic() < hit[0]:
+        return hit[1]
     try:
         member = await client.get_chat_member(chat_id, user_id)
     except Exception:
         return False
-    return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    ok = member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    if len(_admin_cache) > 5000:
+        _admin_cache.clear()
+    _admin_cache[(chat_id, user_id)] = (_t.monotonic() + (ADMIN_TTL if ok else NOT_ADMIN_TTL), ok)
+    return ok
 
 
 async def is_privileged(client, chat_id: int, user_id: int) -> bool:
