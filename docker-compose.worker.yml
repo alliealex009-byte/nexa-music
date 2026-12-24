@@ -9,15 +9,17 @@ services:
     env_file: .env.worker
     environment:
       - DB_PATH=/app/data/worker.db
-      - SAAVN_API_BASE=http://jiosaavn-api:3000/api
+      # its own JioSaavn service first (never rate-limited by others), the public servers only as a back-up
+      - SAAVN_API_BASE=http://jiosaavn-api:3000/api,https://saavn.sumit.co/api,https://saavn.dev/api
     volumes:
       - ./worker-data:/app/data
     depends_on:
       - jiosaavn-api
 
-  # Same JioSaavn API service you already run next to the main bot: copy that service block here unchanged
-  # (image/build lines from the main VPS compose file) and keep the name `jiosaavn-api` and port 3000.
+  # The same open-source JioSaavn API your main VPS runs, built straight from its GitHub page (no folder to copy).
   jiosaavn-api:
-    image: REPLACE_WITH_THE_SAME_IMAGE_AS_ON_THE_MAIN_VPS
+    build: https://github.com/sumitkolhe/jiosaavn-api.git
     container_name: jiosaavn-api
     restart: unless-stopped
+    expose:
+      - "3000"

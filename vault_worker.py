@@ -69,7 +69,8 @@ async def main():
     config.VAULT_SEARCH = False
     config.VAULT_MAX_SECONDS = min(config.VAULT_MAX_SECONDS, 780)  # stays under the 19 MB the bot HTTP API can send
     config.VAULT_FILL_WORKERS = max(1, min(int(os.getenv("VAULT_FILL_WORKERS", "2")), 3))
-    config.VAULT_FILL_CAP = int(os.getenv("VAULT_FILL_CAP", "1500"))
+    config.VAULT_FILL_CAP = int(os.getenv("VAULT_FILL_CAP", "6000"))
+    config.VAULT_FILL_GB_MONTH = float(os.getenv("VAULT_FILL_GB_MONTH", "5500"))  # stays well under a 7 TB monthly allowance
     config.VAULT_FILL_WINDOW = os.getenv("VAULT_FILL_WINDOW", "always")  # a dedicated machine: all day, slowly
     config.VAULT_FILL_PACE = float(os.getenv("VAULT_FILL_PACE", "10"))
     if not vault.enabled():
