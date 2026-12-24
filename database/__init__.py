@@ -195,6 +195,9 @@ async def init_db():
         cur = await db.execute("PRAGMA table_info(vault)")
         if "thumb" not in {row[1] for row in await cur.fetchall()}:
             await db.execute("ALTER TABLE vault ADD COLUMN thumb TEXT")
+        cur = await db.execute("PRAGMA table_info(vault)")
+        if "bot" not in {row[1] for row in await cur.fetchall()}:
+            await db.execute("ALTER TABLE vault ADD COLUMN bot TEXT")
         cur = await db.execute("SELECT value FROM kv WHERE key = 'defaults_v8'")
         if not await cur.fetchone():  # one time: silent + delete commands on; auto-delete and autoplay off
             await db.execute("UPDATE groups SET silent = 1, delete_commands = 1, auto_delete = 0, autoplay = 0")

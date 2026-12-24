@@ -9,11 +9,17 @@ from database import connect
 
 log = logging.getLogger("vault")
 _COLS = ("key", "song_id", "file_id", "file_unique_id", "chat_id", "message_id", "title", "artist", "duration",
-         "size", "source", "plays", "created", "thumb")
+         "size", "source", "plays", "created", "thumb", "bot")
 
 
 def _row(r) -> dict | None:
     return dict(zip(_COLS, r)) if r else None
+
+
+async def get_local(key: str) -> dict | None:
+    async with connect() as db:
+        cur = await db.execute(f"SELECT {','.join(_COLS)} FROM vault WHERE key=?", (key,))
+        return _row(await cur.fetchone())
 
 
 async def get(key: str) -> dict | None:
@@ -93,6 +99,21 @@ async def _mongo_get(key: str) -> dict | None:
         return None
     doc["key"] = doc.pop("_id")
     return {c: doc.get(c) for c in _COLS}
+
+
+async def mongo_pull(since: int, limit: int = 500) -> list[dict]:
+    """Records another bot (the second-VPS worker) added to the shared MongoDB index after `since`."""
+    try:
+        cur = (await _mongo_col()).find({"created": {"$gt": since}}).sort("created", 1).limit(limit)
+        docs = [d async for d in cur]
+    except Exception as e:  # noqa: BLE001
+        log.info("Mongo vault sync failed: %s", type(e).__name__)
+        return []
+    out = []
+    for doc in docs:
+        doc["key"] = doc.pop("_id")
+        out.append({c: doc.get(c) for c in _COLS})
+    return out
 
 
 async def _mongo_put(rec: dict) -> None:
