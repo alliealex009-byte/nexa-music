@@ -231,6 +231,20 @@ async def vault_cmd(client, message):
         config.VAULT_CHAT_ID = int(args[1])
         await cred.set_kv("vault_chat", args[1])
         return await message.reply_text("✅ Vault channel saved. Make the bot an admin there, then send /vault test and /vault on.")
+    if args[:1] == ["clean"]:
+        import re as _re
+
+        from database import vault as _vdb
+        from services import vault_filler as _vf
+
+        rows = await _vdb.all_titles()
+        bad = [(k, t, a) for k, t, a in rows if _vf._JUNK.search(f"{t} {a}") or _re.search(r"\b50\b", t) or len(t.strip()) < 2]
+        if args[1:2] == ["yes"]:
+            await _vdb.forget_many([k for k, _, _ in bad])
+            return await message.reply_text(f"🧹 Removed {len(bad)} junk records from the vault list (the posts in the channel are untouched).")
+        sample = "\n".join(f"• {t[:40]} — {a[:24]}" for _, t, a in bad[:12])
+        return await message.reply_text(f"🧹 Found {len(bad)} of {len(rows)} stored songs that look like junk (podcasts, prayers, 'UP 50' style titles).\n"
+                                        f"{sample}\n\n/vault clean yes — remove them from the list so they are never played or searched.")
     if args[:1] == ["fill"]:
         sub = args[1:]
         if sub[:1] in (["on"], ["off"]):
@@ -251,7 +265,7 @@ async def vault_cmd(client, message):
             config.VAULT_FILL_CAP = max(10, min(int(sub[1]), 5000))
             await cred.set_kv("vf_cap", str(config.VAULT_FILL_CAP))
         return await message.reply_text("🎵 " + __import__("services.vault_filler", fromlist=["x"]).describe() +
-                                        "\n\n/vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>\n/vault fill window 1-4 (Indian hours) | always · /vault fill pace <seconds between songs>")
+                                        "\n\n/vault clean · /vault fill on|off · /vault fill workers 1-3 · /vault fill cap <songs per day>\n/vault fill window 1-4 (Indian hours) | always · /vault fill pace <seconds between songs>")
     if args[:1] == ["gapless"] and args[1:2] in (["on"], ["off"]):
         config.GAPLESS = args[1] == "on"
         return await message.reply_text(f"〰️ Gapless hand-over: {'ON' if config.GAPLESS else 'OFF'} (until the next restart; set GAPLESS=0 in the environment to keep it off)")
