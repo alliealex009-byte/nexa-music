@@ -198,6 +198,15 @@ async def init_db():
         cur = await db.execute("PRAGMA table_info(vault)")
         if "bot" not in {row[1] for row in await cur.fetchall()}:
             await db.execute("ALTER TABLE vault ADD COLUMN bot TEXT")
+        for col, decl in (("full_title", "TEXT"), ("channel", "TEXT"), ("views", "INTEGER")):
+            cur = await db.execute("PRAGMA table_info(vault)")
+            if col not in {row[1] for row in await cur.fetchall()}:
+                await db.execute(f"ALTER TABLE vault ADD COLUMN {col} {decl}")
+        await db.execute("CREATE TABLE IF NOT EXISTS vault_query (q TEXT PRIMARY KEY, key TEXT NOT NULL, hits INTEGER DEFAULT 0, created INTEGER)")
+        cur = await db.execute("SELECT value FROM kv WHERE key = 'sc_purge_v97'")
+        if not await cur.fetchone():  # one time: old remembered searches are dropped (the vault remembers requests now)
+            await db.execute("DELETE FROM search_cache")
+            await db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('sc_purge_v97', '1')")
         cur = await db.execute("SELECT value FROM kv WHERE key = 'defaults_v8'")
         if not await cur.fetchone():  # one time: silent + delete commands on; auto-delete and autoplay off
             await db.execute("UPDATE groups SET silent = 1, delete_commands = 1, auto_delete = 0, autoplay = 0")
