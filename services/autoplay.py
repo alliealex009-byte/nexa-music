@@ -35,8 +35,10 @@ async def _saavn_seed(last: Track) -> str:
     from services.audio_provider import _clean_title, _title_match
 
     found, _ = await saavn.search_checked(_clean_title(last.title), 4)
+    from services import relevance
+
     for f in found:
-        if _title_match(last.title, f.title, close_length=True):
+        if _title_match(last.title, f.title, close_length=True) and relevance.score(_clean_title(last.title), f.title) >= relevance.GOOD:
             return f.url.removeprefix("saavn:")
     return ""
 
@@ -135,7 +137,7 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
             seen_keys.append(song_key(title))
     except Exception:  # noqa: BLE001
         pass
-    use_saavn = config.SAAVN_FIRST or last.source == "saavn"
+    use_saavn = True  # YouTube radio AND JioSaavn suggestions together (JioSaavn alone misses songs, YouTube alone repeats)
     jobs = [_from_youtube(last)] + ([_from_saavn(last)] if use_saavn else [])
     results = await asyncio.gather(*[asyncio.wait_for(j, 25) for j in jobs], return_exceptions=True)
     yt = results[0] if isinstance(results[0], list) else []

@@ -61,7 +61,7 @@ async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Tr
         _cache.move_to_end(key)
         return [replace(t) for t in hit[1]]
     try:
-        stored = await search_cache.get(f"{words}|{limit}")
+        stored = await search_cache.get(f"v2|{words}|{limit}")
     except Exception:  # noqa: BLE001
         stored = None
     if stored:
@@ -84,12 +84,12 @@ async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Tr
         _inflight.pop(key, None)
         if not fut.done():
             fut.set_result([replace(t) for t in found])
-    if found and relevance.score(query, found[0].title) >= relevance.GOOD:  # a doubtful answer is not remembered for a day
+    if found and relevance.score(query, found[0].title) >= 0.3:  # an answer that clearly is not it is not remembered
         _cache[key] = (time.time(), [replace(t) for t in found])
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
         try:
-            await search_cache.put(f"{words}|{limit}", found)
+            await search_cache.put(f"v2|{words}|{limit}", found)
         except Exception:  # noqa: BLE001
             pass
     elif found:
@@ -114,86 +114,107 @@ def _verdict(query: str, found: list[Track]) -> tuple[float, list[Track]]:
     return (ranked[0][0] if ranked else 0.0), [t for _, t in ranked]
 
 
-async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
-    """Order: vault -> search service -> (keys first, only if the owner chose that) -> own YT API -> yt-dlp -> (keys as
-    backup) -> JioSaavn. A source whose best answer does not really match the words typed does not end the search:
-    the next one is asked, and in the end the best match of all wins. A YouTube API search costs 100 quota units
-    (a key has 10,000 a day), so by default the free ways go first."""
-    mode = config.YT_KEYS_MODE if allow_keys else "off"
-    best: tuple[float, list[Track], str] = (-1.0, [], "")
-    started = time.monotonic()
-
-    def hurry() -> bool:
-        """After 9 s of asking around, stop and play the best answer so far (a slow source must not stall the group)."""
-        return bool(best[1]) and time.monotonic() - started > 9
-
-    def take(source: str, found: list[Track] | None) -> list[Track] | None:
-        """Returns the final answer when this source's match is good, else remembers it as a fallback."""
-        nonlocal best
-        if not found:
-            return None
-        sc, ordered = _verdict(query, found)
-        if source == "vault" and not (sc >= 0.97 or any(t.views >= 5 for t in ordered[:1])):
-            # a stored song that only roughly fits (an obscure upload with extra words) must not beat the well-known
-            # version on YouTube / JioSaavn: remember it, ask the others, and let the better match win
-            if sc > best[0]:
-                best = (sc, ordered, source)
-            return None
-        if sc >= relevance.GOOD:
-            if best[1] and best[0] > sc + 0.05:  # an earlier (vault) answer was clearly better
-                sc, ordered, source = best[0], best[1], best[2]
-            log.info("search %r -> %s (match %.2f): %s", query[:60], source, sc, ordered[0].title[:70])
-            return ordered
-        if sc > best[0]:
-            best = (sc, ordered, source)
-        return None
-
-    try:  # songs already in the vault: found with no API call at all
-        from services import vault
-
-        got = take("vault", await vault.search(query, limit))
+async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
+    """YouTube first: it forgives wrong spelling and knows which upload is the popular one. Own API -> yt-dlp ->
+    (keys, if the owner allowed) -> the search service as the last resort."""
+    if mode == "first":
+        got = await _keys_search(query, limit)
         if got:
             return got
-    except Exception:  # noqa: BLE001
-        pass
-    if searchapi.usable():  # the search service: shared cache + de-duplication + its own fallbacks (never blocks us)
+    if ytapi.usable():
         try:
-            got = take("search service", await searchapi.search(query, limit, free_only=not allow_keys))
-            if got:
-                return got
-        except Exception:  # noqa: BLE001
-            pass
-    if mode == "first" and not hurry():
-        got = take("YouTube API key", await _keys_search(query, limit))
-        if got:
-            return got
-    if ytapi.usable() and not hurry():
-        try:
-            got = take("own YouTube API", await asyncio.wait_for(ytapi.search(query, limit), 18))
-            if got:
-                return got
+            own = await asyncio.wait_for(ytapi.search(query, limit), 12)
+            if own:
+                return own
         except Exception:  # noqa: BLE001
             pass
     try:
-        if hurry():
-            raise TimeoutError
         info, _ = await asyncio.wait_for(ytdlp_util.run(_ytsearch_work(query, limit)), 20)
-        got = take("yt-dlp", [t for t in (_entry_to_track(e) for e in (info.get("entries") or [])) if t])
-        if got:
-            return got
-    except Exception:
+        tracks = [t for t in (_entry_to_track(e) for e in (info.get("entries") or [])) if t]
+        if tracks:
+            return tracks
+    except Exception:  # noqa: BLE001
         pass
-    if mode == "backup" and not hurry():
-        got = take("YouTube API key", await _keys_search(query, limit))
+    if mode == "backup":
+        got = await _keys_search(query, limit)
         if got:
             return got
-    if config.SAAVN_FALLBACK and not hurry():
-        got = take("JioSaavn", await saavn.search(query, limit))
-        if got:
-            return got
-    if best[1]:
-        log.info("search %r -> best guess from %s (match %.2f): %s", query[:60], best[2], best[0], best[1][0].title[:70])
-    return best[1]
+    if searchapi.usable():
+        try:
+            return await searchapi.search(query, limit, free_only=mode == "off")
+        except Exception:  # noqa: BLE001
+            pass
+    return []
+
+
+async def _saavn_search(query: str, limit: int) -> list[Track]:
+    if not config.SAAVN_FALLBACK:
+        return []
+    try:
+        return await asyncio.wait_for(saavn.search(query, limit), 8)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _more(primary: list[Track], others: list[Track]) -> list[Track]:
+    """primary first, then the other sources' songs that are not the same song again."""
+    seen = {" ".join(sorted(relevance.tokens(t.title))) for t in primary}
+    out = list(primary)
+    for t in others:
+        k = " ".join(sorted(relevance.tokens(t.title)))
+        if k not in seen:
+            seen.add(k)
+            out.append(t)
+    return out
+
+
+async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
+    """YouTube and JioSaavn are asked at the same time. YouTube's answer is used unless JioSaavn's is clearly a better
+    match for the words typed (JioSaavn is strict about titles and misses many songs; YouTube forgives spelling). A
+    song the vault already holds as a near-exact match is used without asking anyone. The log says what was chosen."""
+    mode = config.YT_KEYS_MODE if allow_keys else "off"
+    stored: list[Track] = []
+    try:
+        from services import vault
+
+        stored = await vault.search(query, limit)
+    except Exception:  # noqa: BLE001
+        stored = []
+    if stored:
+        sc, ordered = _verdict(query, stored)
+        if sc >= 0.97 or any(t.views >= 5 for t in ordered[:1]):
+            log.info("search %r -> vault (match %.2f): %s", query[:60], sc, ordered[0].title[:70])
+            return ordered
+    yt_task = asyncio.ensure_future(_youtube_search(query, limit, mode))
+    sv_task = asyncio.ensure_future(_saavn_search(query, limit))
+    try:
+        yt = await yt_task
+    except Exception:  # noqa: BLE001
+        yt = []
+    try:
+        sv = await sv_task
+    except Exception:  # noqa: BLE001
+        sv = []
+    yt_sc = relevance.score(query, yt[0].title) if yt else -1.0  # YouTube's own order is kept; the score only compares
+    sv_sc, sv_ord = _verdict(query, sv) if sv else (-1.0, [])
+    st_sc, st_ord = _verdict(query, stored) if stored else (-1.0, [])
+    # Candidates in order of trust. A later one must beat the earlier one clearly (0.15) and really match (>= GOOD).
+    chosen, name, score = (yt, "YouTube", yt_sc) if yt else ([], "", -1.0)
+    for cand, cname, csc in ((sv_ord, "JioSaavn", sv_sc), (st_ord, "vault", st_sc)):
+        if cand and csc >= relevance.GOOD and (not chosen or csc > score + 0.15):
+            chosen, name, score = cand, cname, csc
+    if not chosen:  # YouTube had nothing: the best of what the others have, even if it is only a rough match
+        rough = sorted(((sv_sc, sv_ord, "JioSaavn"), (st_sc, st_ord, "vault")), key=lambda x: -x[0])[0]
+        if not rough[1]:
+            return []
+        score, chosen, name = rough
+    others = [x for x in (yt, sv_ord, st_ord) if x is not chosen]
+    result = chosen
+    for o in others:
+        result = _more(result, o)
+    log.info("search %r -> %s (match %.2f; YouTube %.2f, JioSaavn %.2f, vault %.2f): %s", query[:50], name, score, yt_sc,
+             sv_sc, st_sc, chosen[0].title[:60])
+    return result[: max(limit, 1)]
 
 
 def _url_work(url: str, flat: bool):
