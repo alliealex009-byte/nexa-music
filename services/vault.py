@@ -422,7 +422,7 @@ def _track_of(rec: dict) -> Track:
     thumb = rec.get("thumb") or (f"https://i.ytimg.com/vi/{key[3:]}/hqdefault.jpg" if key.startswith("yt:") else "")
     title = f"{rec['artist']} - {rec['title']}" if rec.get("artist") and rec["artist"] != "Unknown" else rec["title"]
     return Track(title=title, url=url, duration=int(rec.get("duration") or 0), thumbnail=thumb,
-                 source="saavn" if key.startswith("sv:") else "youtube")
+                 source="saavn" if key.startswith("sv:") else "youtube", views=int(rec.get("plays") or 0))
 
 
 async def search(query: str, limit: int = 5) -> list[Track]:

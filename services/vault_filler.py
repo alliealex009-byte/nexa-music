@@ -29,28 +29,31 @@ SONG_TIMEOUT = 420  # one song (download + convert + upload) never blocks a work
 _bad: dict[str, int] = {}
 _cool = {"until": 0.0, "step": 0}  # shared back-off when JioSaavn / Telegram say "too many requests"
 
+# Artists, not phrases: JioSaavn search matches words inside titles, so "bhojpuri trending songs" returns songs that
+# happen to have "Trending" in the name. An artist name returns that artist's real songs.
 SEEDS = {
-    "Bollywood": ["arijit singh best songs", "atif aslam hits", "shreya ghoshal hits", "neha kakkar songs", "badshah songs",
-                  "jubin nautiyal songs", "darshan raval songs", "sonu nigam hits", "kumar sanu 90s hits", "udit narayan hits",
-                  "alka yagnik hits", "lata mangeshkar hits", "kishore kumar hits", "mohammed rafi hits", "latest bollywood songs",
-                  "bollywood romantic songs", "bollywood party songs", "bollywood sad songs", "90s bollywood songs",
-                  "2000s bollywood songs", "bollywood dance songs", "yo yo honey singh songs", "b praak songs", "vishal mishra songs",
-                  "armaan malik songs", "mohit chauhan songs", "pritam hits", "a r rahman hits", "tony kakkar songs", "dhvani bhanushali songs"],
-    "Punjabi": ["diljit dosanjh songs", "sidhu moose wala songs", "ap dhillon songs", "karan aujla songs", "guru randhawa songs",
-                "jass manak songs", "ammy virk songs", "gurdas maan songs", "sunanda sharma songs", "jazzy b songs", "babbu maan songs",
-                "harrdy sandhu songs", "b praak punjabi songs", "latest punjabi songs", "punjabi party songs", "punjabi romantic songs",
-                "kaka songs", "shubh songs", "ninja punjabi songs", "gippy grewal songs", "mankirt aulakh songs", "amrinder gill songs"],
-    "Haryanvi": ["sapna choudhary songs", "masoom sharma songs", "renuka panwar songs", "ajay hooda songs", "diler kharkiya songs",
-                 "pranjal dahiya songs", "kay d songs", "sumit goswami songs", "ruchika jangid songs", "vijay varma songs",
-                 "latest haryanvi songs", "haryanvi dj songs", "haryanvi dance songs", "raju punjabi songs", "gajender phogat songs"],
-    "Bhojpuri": ["pawan singh songs", "khesari lal yadav songs", "neelkamal singh songs", "samar singh songs", "shilpi raj songs",
-                 "arvind akela kallu songs", "dinesh lal yadav nirahua songs", "ritesh pandey songs", "priyanka singh bhojpuri songs",
-                 "latest bhojpuri songs", "bhojpuri dj songs", "bhojpuri holi songs", "bhojpuri chhath songs", "bhojpuri romantic songs",
-                 "alka jha bhojpuri songs", "khushboo jain bhojpuri songs"],
+    "Bollywood": ["arijit singh", "atif aslam", "shreya ghoshal", "neha kakkar", "badshah", "jubin nautiyal", "darshan raval",
+                  "sonu nigam", "kumar sanu", "udit narayan", "alka yagnik", "lata mangeshkar", "kishore kumar", "mohammed rafi",
+                  "yo yo honey singh", "b praak", "vishal mishra", "armaan malik", "mohit chauhan", "pritam", "a r rahman",
+                  "tony kakkar", "dhvani bhanushali", "sachet tandon", "parampara thakur", "stebin ben", "ankit tiwari", "mithoon",
+                  "palak muchhal", "payal dev", "guru randhawa", "kanika kapoor", "mika singh", "sunidhi chauhan", "shaan",
+                  "kk", "sukhwinder singh", "rahat fateh ali khan", "papon", "ash king", "asees kaur", "vishal dadlani",
+                  "amit trivedi", "salim sulaiman", "sachin jigar", "javed ali", "benny dayal", "raghav chaitanya", "kaifi khalil"],
+    "Punjabi": ["diljit dosanjh", "sidhu moose wala", "ap dhillon", "karan aujla", "jass manak", "ammy virk", "gurdas maan",
+                "sunanda sharma", "jazzy b", "babbu maan", "harrdy sandhu", "kaka", "shubh", "ninja", "gippy grewal",
+                "mankirt aulakh", "amrinder gill", "satinder sartaaj", "hardy sandhu", "jordan sandhu", "gur sidhu", "nimrat khaira"],
+    "Haryanvi": ["sapna choudhary", "masoom sharma", "renuka panwar", "ajay hooda", "diler kharkiya", "pranjal dahiya", "kay d",
+                 "sumit goswami", "ruchika jangid", "vijay varma", "raju punjabi", "gajender phogat", "amit saini rohtakiya",
+                 "mukesh jaji", "sheenam katholic", "komal chaudhary"],
+    "Bhojpuri": ["pawan singh", "khesari lal yadav", "neelkamal singh", "samar singh", "shilpi raj", "arvind akela kallu",
+                 "dinesh lal yadav", "ritesh pandey", "priyanka singh", "alka jha", "khushboo jain", "monu albela", "pramod premi yadav",
+                 "ankush raja", "amrita dixit", "kajal raghwani", "antra singh priyanka", "ritesh pandey", "ashish yadav",
+                 "tuntun yadav", "gunjan singh", "rakesh mishra", "vijay lal yadav", "bharat sharma vyas", "dhananjay mishra"],
 }
+PAGES = 3  # pages of 40 songs for each name: the first page is the all-time favourites, later pages reach deeper
 _JUNK = re.compile(
     r"\b(podcast|episode|chalisa|aarti|bhajan|doha|mantra|kirtan|katha|jaap|stotram|shlok|sloka|ringtone|pravachan|sermon|"
-    r"audiobook|asmr|stand.?up|comedy)\b|^\s*(pb\d|ep\s?\d)|\b[a-z]{1,3}\d{1,3}\s+[a-z]\d{1,3}\b", re.I)
+    r"audiobook|asmr|stand.?up|comedy|naat|naats|nasheed|hamd|qawwali|azan|adhan|quran|tilawat|trending|pakistan|pakistani)\b|[\u0600-\u06FF]|^\s*(pb\d|ep\s?\d)|\b[a-z]{1,3}\d{1,3}\s+[a-z]\d{1,3}\b", re.I)
 
 
 def junk(t: Track) -> bool:
@@ -59,47 +62,36 @@ def junk(t: Track) -> bool:
     return bool(_JUNK.search(name)) or len((t.title or "").strip()) < 2
 
 
+def wanted(t: Track) -> bool:
+    """Indian songs only (Hindi / Bhojpuri / Punjabi / Haryanvi ...), and on the worker only the last three years."""
+    if t.language and t.language not in config.VAULT_LANGS:
+        return False  # english, arabic, urdu, tamil ... are not what this vault is for
+    if config.WORKER_MODE and t.year and t.year < datetime.datetime.now(IST).year - 2:
+        return False
+    return True
+
+
 status = {"running": False, "stored": 0, "skipped": 0, "failed": 0, "today": 0, "seed": "", "paused": "", "last_error": "", "queued": 0, "now": "", "gb_month": 0.0}
 _day = ""
 _task: asyncio.Task | None = None
 
 
-def _charts() -> dict[str, list[str]]:
-    """'Top hits' style searches per genre and year, so the filler also covers what is popular, not only named artists."""
-    out = {}
-    for g in ("bollywood", "punjabi", "haryanvi", "bhojpuri"):
-        q = [f"top hits {g} songs", f"{g} trending songs", f"{g} all time hits", f"best of {g} songs", f"{g} new songs",
-             f"{g} romantic hits", f"{g} sad songs", f"{g} party hits", f"old {g} songs", f"{g} superhit songs"]
-        q += [f"{g} hits {y}" for y in range(2026, 2009, -1)]
-        out[g] = q
-    return out
+def _paged(lists: list[list[str]]) -> list[str]:
+    out = []
+    for page in range(PAGES):
+        for i in range(max(len(x) for x in lists)):
+            out += [f"{x[i]}@{page}" for x in lists if i < len(x)]
+    return list(dict.fromkeys(out))  # no name twice
 
 
 def all_seeds() -> list[str]:
-    """Interleave the genres so a cycle visits every kind of music early, not Bollywood first for hours."""
-    lists = list(SEEDS.values()) + list(_charts().values())
-    out = []
-    for i in range(max(len(x) for x in lists)):
-        out += [x[i] for x in lists if i < len(x)]
-    return out
+    """Artist searches, genres interleaved so a cycle visits every kind of music early; page 0 of everybody first."""
+    return _paged(list(SEEDS.values()))
 
 
 def worker_seeds() -> list[str]:
-    """Second-VPS worker: what has been trending in the last three years in Hindi / Bollywood / Bhojpuri."""
-    months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
-    kinds = ["top hits", "trending", "latest", "romantic", "sad", "party", "dj remix", "superhit", "viral", "new", "lofi", "dance"]
-    now = datetime.datetime.now(IST)
-    years = [now.year, now.year - 1, now.year - 2]
-    per_genre = []
-    for g in ("hindi", "bollywood", "bhojpuri"):
-        lst = [f"{g} {k} songs {y}" for y in years for k in kinds]
-        lst += [f"{g} songs {m} {y}" for y in years for m in months]
-        lst += [f"{g} movie songs {y}" for y in years] + [f"{g} wedding songs {y}" for y in years]
-        per_genre.append(lst)
-    out = []
-    for i in range(max(len(x) for x in per_genre)):
-        out += [x[i] for x in per_genre if i < len(x)]
-    return out
+    """Second-VPS worker: Bollywood / Hindi and Bhojpuri artists. Only songs of the last three years are kept (see _produce)."""
+    return _paged([SEEDS["Bollywood"], SEEDS["Bhojpuri"]])
 
 
 def seed_list() -> list[str]:
@@ -152,14 +144,15 @@ def _busy() -> bool:
 
 async def _produce(q: asyncio.Queue, seed: str):
     """Songs for one search that are not in the vault yet."""
-    found, answered = await saavn.search_checked(seed, 40)
+    name, _, page = seed.partition("@")
+    found, answered = await saavn.search_checked(name, 40, int(page) if page.isdigit() else 0)
     if not answered:
         status["last_error"] = "JioSaavn not answering"
         await asyncio.sleep(60)
         return
     for t in found:
         key = vault.key_for(t)
-        if not key or (t.duration and not 90 <= t.duration <= config.VAULT_MAX_SECONDS) or junk(t):
+        if not key or (t.duration and not 90 <= t.duration <= config.VAULT_MAX_SECONDS) or junk(t) or not wanted(t):
             continue
         if await vault.already_stored(key, t):  # also the same song stored from another source
             status["skipped"] += 1

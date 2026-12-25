@@ -133,7 +133,15 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
         if not found:
             return None
         sc, ordered = _verdict(query, found)
+        if source == "vault" and not (sc >= 0.97 or any(t.views >= 5 for t in ordered[:1])):
+            # a stored song that only roughly fits (an obscure upload with extra words) must not beat the well-known
+            # version on YouTube / JioSaavn: remember it, ask the others, and let the better match win
+            if sc > best[0]:
+                best = (sc, ordered, source)
+            return None
         if sc >= relevance.GOOD:
+            if best[1] and best[0] > sc + 0.05:  # an earlier (vault) answer was clearly better
+                sc, ordered, source = best[0], best[1], best[2]
             log.info("search %r -> %s (match %.2f): %s", query[:60], source, sc, ordered[0].title[:70])
             return ordered
         if sc > best[0]:

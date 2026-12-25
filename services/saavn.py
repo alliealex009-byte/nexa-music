@@ -53,13 +53,22 @@ def to_track(song: dict) -> Track | None:
     artist = _artist(song)
     name = _s(song.get("name") or song.get("title") or song.get("song"))
     title = f"{artist} - {name}" if artist else name
+    def _num(v) -> int:
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return 0
+
     return Track(
         title=title or "Unknown",
         url=f"saavn:{sid}",
-        duration=int(song.get("duration") or 0),
+        duration=_num(song.get("duration")),
         thumbnail=_image(song),
         source="saavn",
         stream_url=_download_url(song),
+        language=_s(song.get("language")).strip().lower(),
+        year=_num(song.get("year")),
+        plays=_num(song.get("playCount") or song.get("play_count")),
     )
 
 
@@ -135,13 +144,16 @@ async def search(query: str, limit: int = 5) -> list[Track]:
     return (await search_checked(query, limit))[0]
 
 
-async def search_checked(query: str, limit: int = 5) -> tuple[list[Track], bool]:
+async def search_checked(query: str, limit: int = 5, page: int = 0) -> tuple[list[Track], bool]:
     """(tracks, answered). answered=False means no JioSaavn host replied (down/limited), as opposed to 'no such song'."""
     try:
         if config.SAAVN_API_STYLE == "legacy":
             data = await _get("/result/", {"query": query, "lyrics": "false"})
         else:
-            data = await _get("/search/songs", {"query": query, "limit": limit})
+            params = {"query": query, "limit": limit}
+            if page:
+                params["page"] = page
+            data = await _get("/search/songs", params)
     except Exception as e:
         log.info("saavn search failed: %s", type(e).__name__)
         return [], False

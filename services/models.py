@@ -18,6 +18,9 @@ class Track:
     queued_mid: int = 0  # message id of its "queued" card, removed when it starts playing
     views: int = 0  # YouTube view count when the search gave it (used to prefer the popular, original upload)
     error: str = ""  # why the last attempt to get a stream failed: blocked | unavailable | failed
+    language: str = ""  # JioSaavn's language tag (hindi, bhojpuri, punjabi, english, ...) when the source gives it
+    year: int = 0  # release year when the source gives it
+    plays: int = 0  # JioSaavn play count when the source gives it
 
     @staticmethod
     def source_for(url: str) -> str:
