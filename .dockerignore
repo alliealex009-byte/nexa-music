@@ -1,8 +1,11 @@
-data
-logs
-.env
 *.db
-__pycache__
-.git
 *.zip
+.env
+.env.worker
+.git
+__pycache__
+data
+jiosaavn-api
+logs
+worker-data
 yt-api-data
