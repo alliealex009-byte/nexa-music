@@ -65,7 +65,7 @@ async def main():
     await init_db()
     config.WORKER_MODE = True
     config.VAULT_ENABLED = True
-    config.VAULT_FILL = True
+    config.VAULT_FILL = os.getenv("VAULT_FILL", "0").lower() in ("1", "true", "yes")  # off unless asked: songs people request are stored by the main bot
     config.VAULT_SEARCH = False
     config.VAULT_MAX_SECONDS = min(config.VAULT_MAX_SECONDS, 780)  # stays under the 19 MB the bot HTTP API can send
     config.VAULT_FILL_WORKERS = max(1, min(int(os.getenv("VAULT_FILL_WORKERS", "2")), 3))
@@ -82,8 +82,11 @@ async def main():
     except Exception as e:  # noqa: BLE001
         log.error("worker bot token not accepted: %s", e)
         sys.exit(2)
-    vault_filler.start()
-    asyncio.ensure_future(_report())
+    if config.VAULT_FILL:
+        vault_filler.start()
+        asyncio.ensure_future(_report())
+    else:
+        log.info("background filling is OFF (set VAULT_FILL=1 in .env.worker to start it); the worker is idle")
     started = time.time()
     while True:  # keep the process alive; the filler tasks do the work
         await asyncio.sleep(300)

@@ -121,6 +121,9 @@ async def main():
         config.VAULT_CHAT_ID = int(_vc)
     config.VAULT_ENABLED = (await _cred.get_kv("vault_on")) == "1"
     config.VAULT_SEARCH = (await _cred.get_kv("vault_search")) != "0"
+    if not await _cred.get_kv("vf_off_v96"):  # one time: background downloading stops everywhere; only requested songs are kept
+        await _cred.set_kv("vf_on", "0")
+        await _cred.set_kv("vf_off_v96", "1")
     config.VAULT_FILL = (await _cred.get_kv("vf_on")) == "1"
     config.VAULT_FILL_WORKERS = int((await _cred.get_kv("vf_workers")) or config.VAULT_FILL_WORKERS)
     config.VAULT_FILL_CAP = int((await _cred.get_kv("vf_cap")) or config.VAULT_FILL_CAP)
