@@ -10,7 +10,6 @@ from dataclasses import replace
 import yt_dlp
 
 import config
-from database import search_cache
 from services import link_resolver, relevance, saavn, searchapi, youtube_api, ytapi, ytdlp_util
 from services.models import Track
 from utils.text import fmt_duration  # noqa: F401  (re-exported for handlers)
@@ -52,21 +51,13 @@ _failed: dict[tuple, float] = {}
 
 
 async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
-    """Best-effort search; never raises. Results are remembered (memory, then the database), so the same song asked
-    again is free. allow_keys=False keeps background work (autoplay, radio) away from the YouTube API keys."""
+    """Best-effort search; never raises. Results are remembered in memory for a day; the vault remembers typed requests for good. allow_keys=False keeps background work (autoplay, radio) away from the YouTube API keys."""
     words = " ".join(sorted(re.findall(r"\w+", query.lower())))
     key = (words, limit)
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
         _cache.move_to_end(key)
         return [replace(t) for t in hit[1]]
-    try:
-        stored = await search_cache.get(f"v2|{words}|{limit}")
-    except Exception:  # noqa: BLE001
-        stored = None
-    if stored:
-        _cache[key] = (time.time(), [replace(t) for t in stored])
-        return stored
     if time.time() - _failed.get(key, 0.0) < FAIL_TTL:
         return []
     running = _inflight.get(key)
@@ -88,10 +79,6 @@ async def search(query: str, limit: int = 5, allow_keys: bool = True) -> list[Tr
         _cache[key] = (time.time(), [replace(t) for t in found])
         while len(_cache) > CACHE_MAX:
             _cache.popitem(last=False)
-        try:
-            await search_cache.put(f"v2|{words}|{limit}", found)
-        except Exception:  # noqa: BLE001
-            pass
     elif found:
         pass
     else:
@@ -182,7 +169,7 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
         stored = []
     if stored:
         sc, ordered = _verdict(query, stored)
-        if sc >= 0.97 or any(t.views >= 5 for t in ordered[:1]):
+        if sc >= 0.97 or any(t.plays >= 5 for t in ordered[:1]):
             log.info("search %r -> vault (match %.2f): %s", query[:60], sc, ordered[0].title[:70])
             return ordered
     yt_task = asyncio.ensure_future(_youtube_search(query, limit, mode))
@@ -310,7 +297,7 @@ def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, 
     low = title.lower()
     sc = -0.5 * i + 8 * similarity(query, title)
     if t.views and top_views > 1:
-        sc += 2.0 * math.log10(t.views + 1) / math.log10(top_views + 1)  # the well-known upload beats a tiny new one
+        sc += 3.5 * (math.log10(t.views + 1) / math.log10(top_views + 1)) ** 2  # the famous upload beats a small re-upload
     if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
         sc -= 10
     if title.count("#") >= 2:
@@ -346,7 +333,7 @@ def pick_best(query: str, yt: list[Track], sv: list[Track]) -> Track | None:
     ask, words = _asked(query)
     top = max((t.views for t in yt), default=0)
     scored = [(_score(query, i, t, ask, words, top), t) for i, t in enumerate(yt)]
-    scored += [(_score(query, i, t, ask, words, top) + 2.0, t) for i, t in enumerate(sv) if t.stream_url]
+    scored += [(_score(query, i, t, ask, words, top) + 3.5, t) for i, t in enumerate(sv) if t.stream_url]
     return max(scored, key=lambda x: x[0])[1] if scored else None
 
 
@@ -385,6 +372,24 @@ async def _search_both(query: str) -> list[Track]:
     return [best] if best else []
 
 
+async def _remember(query: str, track: Track) -> None:
+    try:
+        from services import vault
+
+        await vault.note_query(query, track)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _from_memory(query: str) -> Track | None:
+    try:
+        from services import vault
+
+        return await vault.by_query(query)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def resolve_many(query: str, limit: int = 1, allow_saavn: bool = True) -> list[Track]:
     """Text or link -> tracks. Collections (playlists/albums) return up to `limit` tracks."""
     query = query.strip()
@@ -394,7 +399,12 @@ async def resolve_many(query: str, limit: int = 1, allow_saavn: bool = True) -> 
         both = await _search_both(query)
         if both:
             return both
+    known = await _from_memory(query)  # the same request was answered before: straight from the vault, no search
+    if known:
+        return [known]
     found = rerank(query, await search(query, 8))
+    if found:
+        await _remember(query, found[0])
     return found[:1]
 
 
@@ -408,10 +418,13 @@ async def materialize(track: Track) -> Track | None:
     if track.source != "query":
         return track
     query = track.url.removeprefix("search:")
-    found = rerank(query, await search(query, 8))
+    known = await _from_memory(query)
+    found = [known] if known else rerank(query, await search(query, 8))
     if not found:
         return None
     real = found[0]
+    if not known:
+        await _remember(query, real)
     real.requested_by, real.requested_name, real.video = track.requested_by, track.requested_name, track.video
     if " - " in track.title:  # keep the nicer "Artist - Title" from the source platform
         real.title = track.title

@@ -344,6 +344,24 @@ async def _channel_name(vid: str) -> str:
     return _LABEL_NOISE.sub("", getattr(t, "channel", "") or "").strip() if t else ""
 
 
+def _caption(title: str, artist: str, full_title: str, channel: str, views: int, duration: int, sid: str, key: str) -> str:
+    """The channel post: song, singer, the full original title, uploader, views, length, id and key (under Telegram's 1024 limit)."""
+    lines = [f"🎵 {title}", f"👤 {artist or 'Unknown'}"]
+    if full_title and full_title.strip().lower() != title.strip().lower():
+        lines.append(f"📝 {full_title}")
+    info = []
+    if channel:
+        info.append(f"📺 {channel}")
+    if views:
+        info.append(f"👁 {views:,} views")
+    if duration:
+        info.append(f"⏱ {int(duration) // 60}:{int(duration) % 60:02d}")
+    if info:
+        lines.append(" · ".join(info))
+    lines += [f"🆔 {sid}", f"🔑 {key}"]
+    return "\n".join(lines)[:1000]
+
+
 def _bitrate(seconds: int) -> str:
     """Long recordings get a lower bitrate so a 90-minute mix stays a sensible size."""
     if seconds <= 900:
@@ -352,10 +370,13 @@ def _bitrate(seconds: int) -> str:
 
 
 async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
-    title, artist = split_title(html.unescape(track.title))
+    full_title = html.unescape(track.title or "")
+    title, artist = split_title(full_title)
     artist = html.unescape(artist)
-    if not artist and _yt_id(key):
-        artist = await _channel_name(_yt_id(key))
+    channel = getattr(track, "channel", "") or ""
+    if _yt_id(key) and not (artist and channel):
+        channel = channel or await _channel_name(_yt_id(key))
+        artist = artist or channel
     work = tempfile.mkdtemp(prefix="vault_")
     try:
         cover, cover_url = await _cover_for(track, key)
@@ -363,7 +384,8 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
         await convert(src, out, title, artist or "Unknown", cover, track.duration, nice)
         size = os.path.getsize(out)
         sid = song_id(key)
-        caption = f"🎵 {title}\n👤 {artist or 'Unknown'}\n🆔 {sid}\n🔑 {key}"
+        views = int(track.views or 0)
+        caption = _caption(title, artist, full_title, channel, views, int(track.duration or 0), sid, key)
         thumb = _cover_jpeg(cover, 320) if cover else None
         if size <= BOT_API_LIMIT:
             with open(out, "rb") as f:
@@ -382,8 +404,14 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
         rec = {"key": key, "song_id": sid, "file_id": file_id, "file_unique_id": uid,
                "chat_id": config.VAULT_CHAT_ID, "message_id": mid, "title": title,
                "artist": artist, "duration": int(track.duration or 0), "size": size,
-               "source": track.source, "thumb": cover_url or track.thumbnail or "", "bot": BOT_ID}
+               "source": track.source, "thumb": cover_url or track.thumbnail or "", "bot": BOT_ID,
+               "full_title": full_title[:300], "channel": channel[:120], "views": views}
         await db.put(rec)
+        for q in _pending_q.pop(key, ()):  # typed requests that were answered with this song: next time, no search
+            try:
+                await db.query_put(q, key)
+            except Exception:  # noqa: BLE001
+                pass
         ak = alias_key(track.title)  # the same song under another source's key
         if ak and not await db.get(ak):
             await db.put({**rec, "key": ak})
@@ -422,7 +450,50 @@ def _track_of(rec: dict) -> Track:
     thumb = rec.get("thumb") or (f"https://i.ytimg.com/vi/{key[3:]}/hqdefault.jpg" if key.startswith("yt:") else "")
     title = f"{rec['artist']} - {rec['title']}" if rec.get("artist") and rec["artist"] != "Unknown" else rec["title"]
     return Track(title=title, url=url, duration=int(rec.get("duration") or 0), thumbnail=thumb,
-                 source="saavn" if key.startswith("sv:") else "youtube", views=int(rec.get("plays") or 0))
+                 source="saavn" if key.startswith("sv:") else "youtube",
+                 views=int(rec.get("views") or 0), plays=int(rec.get("plays") or 0))
+
+
+def _fame(rec: dict) -> int:
+    return int(rec.get("views") or 0) + 1000 * int(rec.get("plays") or 0)
+
+
+_pending_q: dict[str, set] = {}  # song key -> typed requests waiting for that song to be stored
+
+
+def _qkey(query: str) -> str:
+    return " ".join(sorted(re.findall(r"\w+", (query or "").lower())))[:120]
+
+
+async def note_query(query: str, track: Track) -> None:
+    """Remember that this typed request was answered with this song, so asking again skips the search."""
+    key = key_for(track)
+    q = _qkey(query)
+    if not key or not q or not enabled():
+        return
+    if await db.get_local(key):
+        await db.query_put(q, key)
+    elif len(_pending_q) < 500:
+        _pending_q.setdefault(key, set()).add(q)
+
+
+async def by_query(query: str) -> Track | None:
+    """The song a same request got last time, straight from the vault. None when unknown."""
+    if not enabled():
+        return None
+    q = _qkey(query)
+    if not q:
+        return None
+    try:
+        key = await db.query_get(q)
+        rec = await db.get_local(key) if key else None
+    except Exception:  # noqa: BLE001
+        return None
+    if not rec or not rec.get("file_id"):
+        return None
+    t = _track_of(rec)
+    t.plays = max(t.plays, 5)
+    return t
 
 
 async def search(query: str, limit: int = 5) -> list[Track]:
@@ -439,7 +510,12 @@ async def search(query: str, limit: int = 5) -> list[Track]:
     from services import relevance
 
     ranked = relevance.rank(query, rows, key=lambda r: (r.get("title") or "", r.get("artist") or ""))
-    return [_track_of(r) for sc, r in ranked if sc >= relevance.GOOD][:limit]  # most played only among real matches
+    good = [(sc, r) for sc, r in ranked if sc >= relevance.GOOD]
+    if good:  # among the songs that match about equally well, the famous one (most views / most plays) goes first
+        top = good[0][0]
+        near = sorted((x for x in good if x[0] >= top - 0.1), key=lambda x: -_fame(x[1]))
+        good = near + [x for x in good if x not in near]
+    return [_track_of(r) for _sc, r in good][:limit]  # fame only decides between real matches
 
 
 async def details(video_id: str) -> dict | None:
@@ -447,8 +523,8 @@ async def details(video_id: str) -> dict | None:
     rec = await db.get("yt:" + video_id)
     if not rec:
         return None
-    return {"title": rec["title"], "channel": rec.get("artist") or "", "published": "", "duration": int(rec.get("duration") or 0),
-            "views": 0, "thumbnail": rec.get("thumb") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"}
+    return {"title": rec["title"], "channel": rec.get("channel") or rec.get("artist") or "", "published": "",
+            "duration": int(rec.get("duration") or 0), "views": int(rec.get("views") or 0), "thumbnail": rec.get("thumb") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"}
 
 
 async def describe() -> str:
