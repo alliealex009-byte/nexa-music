@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import config
 from database import groups as groups_db
-from services import botapi, cardimg, lyrics, player, queue_manager, ui
+from services import botapi, cardimg, covers, lyrics, player, queue_manager, ui
 from services.models import Track
 from utils.text import esc, fmt_clock, strip_html
 
@@ -77,6 +77,8 @@ _COVER_HOSTS = (("ytimg.com", "YouTube"), ("ggpht.com", "YouTube"), ("googleuser
 
 def cover_source(track: Track) -> str:
     """Where the card's picture comes from, in words."""
+    if track.cover_src:
+        return track.cover_src
     url = thumbnail_for(track)
     if not url:
         return "none"
@@ -110,9 +112,7 @@ def caption(chat_id: int, track: Track, settings: dict, lines: list | None = Non
     dur = fmt_clock(track.duration) if track.duration else "LIVE"
     body = [f"<b>TRACK:</b> {name}{extra}", f"<b>DURATION:</b> {dur}",
             f"<b>REQUESTED BY:</b> {esc(track.requested_name or '—')}"]
-    if source_line(track):
-        body.append(f"<b>SOURCE:</b> {esc(source_line(track))}")
-    body.append(f"<b>COVER:</b> {esc(cover_source(track))}")
+
     if settings.get("karaoke") and lines:
         prev, words, nxt = lyrics.window(lines, pos + 0.5)
         if words:  # the line being sung in bold, the one before and after in italics, so people can sing along
@@ -197,7 +197,9 @@ async def _post_card(chat_id: int, track: Track, settings: dict | None = None) -
     photo = thumbnail_for(track)
     mid, has_photo = None, bool(photo)
     # the old card's delete and the picture download run together instead of one after the other
-    _, cover = await asyncio.gather(stop_live(chat_id, delete=True), cardimg.fetch(photo) if photo else _none())
+    _, cover = await asyncio.gather(stop_live(chat_id, delete=True), covers.for_track(track))
+    if not cover:
+        photo = ""  # never hand Telegram a YouTube link to fetch: the banner is drawn instead
     fallback = await cardimg.fetch(config.WELCOME_IMAGE) if not cover else None  # only needed without a cover
     img = await cardimg.render(cardimg.render_player, cover, track.title,
                                f"Requested by {track.requested_name or '—'}", track.duration,

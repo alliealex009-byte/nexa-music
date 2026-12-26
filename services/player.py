@@ -705,7 +705,31 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
         _gapless_arm(chat_id, track)
     for nxt in ahead[:2]:  # the next two songs get ready while this one plays: the hand-over is instant
         asyncio.get_running_loop().create_task(audio_provider.prefetch(nxt))
+    if not ahead and not track.video:  # nothing queued: autoplay chooses the next song NOW, so it is ready before this one ends
+        asyncio.get_running_loop().create_task(_autoplay_ahead(chat_id, track))
     return True
+
+
+async def _autoplay_ahead(chat_id: int, track: Track):
+    try:
+        await asyncio.sleep(10)  # let this song start cleanly first
+        cur = queue_manager.current(chat_id)
+        if cur is None or cur.url != track.url or queue_manager.upcoming(chat_id):
+            return
+        if not (await groups_db.get_settings(chat_id)).get("autoplay"):
+            return
+        from services import autoplay
+
+        picks = await autoplay.pick(chat_id, track)
+        cur = queue_manager.current(chat_id)
+        if cur is None or cur.url != track.url or queue_manager.upcoming(chat_id):
+            return  # the queue changed meanwhile: leave it alone
+        for t in picks:
+            queue_manager.add(chat_id, t)
+        for nxt in queue_manager.upcoming(chat_id)[:2]:
+            asyncio.get_running_loop().create_task(audio_provider.prefetch(nxt))
+    except Exception:  # noqa: BLE001
+        log.debug("autoplay-ahead failed", exc_info=True)
 
 
 GAPLESS_LEAD = 0.9  # seconds before the end: the next song is started so that it begins as the soft ending finishes

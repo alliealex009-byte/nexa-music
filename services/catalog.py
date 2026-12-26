@@ -30,6 +30,7 @@ class Cand:
     source: str = ""
     pos: int = 0  # position in that catalog's answer
     duration: int = 0
+    cover: str = ""  # picture of the album/single (Deezer cover_xl / iTunes artwork)
 
 
 def main_title(title: str) -> str:
@@ -74,7 +75,7 @@ async def deezer(query: str, limit: int = 10) -> list[Cand]:
     for i, d in enumerate((data or {}).get("data") or []):
         try:
             out.append(Cand(d["title"], (d.get("artist") or {}).get("name", ""), int(d.get("rank") or 0), "Deezer", i,
-                            int(d.get("duration") or 0)))
+                            int(d.get("duration") or 0), (d.get("album") or {}).get("cover_xl") or (d.get("album") or {}).get("cover_big") or ""))
         except Exception:  # noqa: BLE001
             continue
     return out
@@ -89,7 +90,8 @@ async def itunes(query: str, limit: int = 10) -> list[Cand]:
     out = []
     for i, d in enumerate((data or {}).get("results") or []):
         try:
-            out.append(Cand(d["trackName"], d.get("artistName", ""), 0, "iTunes", i, int((d.get("trackTimeMillis") or 0) // 1000)))
+            out.append(Cand(d["trackName"], d.get("artistName", ""), 0, "iTunes", i, int((d.get("trackTimeMillis") or 0) // 1000),
+                            (d.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")))
         except Exception:  # noqa: BLE001
             continue
     return out

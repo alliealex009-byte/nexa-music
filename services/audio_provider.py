@@ -380,6 +380,12 @@ async def get_source(track: Track) -> str | None:
         path = await vault.lookup(track)
         if path:
             track.via = "Song vault"
+            try:
+                from services import covers
+
+                covers.note_audio(track, path)  # its embedded cover is the card picture: no image download at all
+            except Exception:  # noqa: BLE001
+                pass
             return path
     src = await _get_source(track)
     if src and vault.enabled():

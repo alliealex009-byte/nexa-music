@@ -21,6 +21,7 @@ class Track:
     language: str = ""  # JioSaavn's language tag (hindi, bhojpuri, punjabi, english, ...) when the source gives it
     year: int = 0  # release year when the source gives it
     plays: int = 0  # JioSaavn play count when the source gives it
+    cover_src: str = ""  # where the card's picture came from (log channel)
     pinned: bool = False  # the song catalogs named this exact upload: ranking must not move it down
 
     @staticmethod

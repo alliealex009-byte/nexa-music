@@ -315,6 +315,13 @@ def _yt_id(key: str) -> str:
 
 async def _cover_for(track: Track, key: str) -> tuple[bytes | None, str]:
     """(cover image, its URL): the track's own thumbnail, else the YouTube picture for that video id (free, no API)."""
+    from services import covers
+
+    saved = covers.load(covers.key_from_vault_key(key))  # fetched once for the card already: no second download
+    if saved:
+        jpg = _cover_jpeg(saved, 600)
+        if jpg:
+            return jpg, track.thumbnail or ""
     urls = [track.thumbnail] if (track.thumbnail or "").startswith("http") else []
     vid = _yt_id(key)
     if vid:
@@ -326,6 +333,7 @@ async def _cover_for(track: Track, key: str) -> tuple[bytes | None, str]:
             continue
         jpg = _cover_jpeg(raw, 600) if len(raw) > 2000 else None
         if jpg:
+            covers.save(covers.key_from_vault_key(key), jpg)
             return jpg, u
     return None, ""
 
