@@ -9,7 +9,7 @@ from pyrogram.types import Message
 import config
 from database import groups as groups_db
 from keyboards.inline import player_controls, search_results
-from services import logchat, music_search, nowplaying, player, queue_manager, ui
+from services import covers, logchat, music_search, nowplaying, player, queue_manager, ui
 from services.models import Track
 from utils import guards, permissions, ratelimit
 from utils.guards import Ctx, group_cmd, query_of, with_silent
@@ -83,8 +83,10 @@ async def _on_now_playing(chat_id: int, track: Track):
     except Exception:
         log.debug("history write failed", exc_info=True)
     bits = []
-    if track.via:
-        bits.append(f"via <b>{esc(track.via)}</b>")
+    src = nowplaying.source_line(track)
+    if src:
+        bits.append(f"source <b>{esc(src)}</b>")
+    bits.append(f"cover <b>{esc(nowplaying.cover_source(track))}</b>")
     if track.duration:
         bits.append(fmt_duration(track.duration))
     if track.took:
@@ -309,7 +311,7 @@ async def _send_queued(message, progress, first, pos, extra, ctx):
             if old:
                 await ui.delete(chat_id, old)
     if not img:
-        cover = await cardimg.fetch(nowplaying.thumbnail_for(first))
+        cover = await covers.for_track(first)
         img = await cardimg.render(cardimg.render_queue, cover, first.title, first.requested_name or "—", pos + 1,
                                    in_line, eta, None if cover else await cardimg.fetch(config.WELCOME_IMAGE))
     mid = await ui.send(chat_id, text, rows, photo_bytes=img) if img else None
@@ -399,7 +401,7 @@ async def _play_search(client, message, ctx, progress, media, query, reply, join
         # nothing is playing: start fetching the audio now, while the assistant is still joining the voice chat
         from services import audio_provider, cardimg
         asyncio.ensure_future(audio_provider.prefetch(tracks[0]))
-        asyncio.ensure_future(cardimg.fetch(nowplaying.thumbnail_for(tracks[0])))  # cover is ready when the card is drawn
+        asyncio.ensure_future(covers.for_track(tracks[0]))  # cover is ready when the card is drawn
     if ctx.settings.get("play_mode") == "approval":
         from handlers.features import ask_approval
         from utils.permissions import message_is_privileged

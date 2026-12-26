@@ -2,7 +2,7 @@ import config
 from pyrogram import Client, filters
 
 from database import groups as groups_db
-from services import queue_manager, ui
+from services import covers, queue_manager, ui
 from utils import guards
 from utils.guards import group_cmd, respond, with_silent
 from utils.permissions import can_control
@@ -58,7 +58,7 @@ async def list_card(chat_id: int) -> bytes | None:
         return (t.title, t.requested_name or "—", fmt_duration(t.duration) if t.duration else "")
 
     total = sum((t.duration or 0) for t in ups)
-    return await cardimg.render(cardimg.render_queue_list, await cardimg.fetch(nowplaying.thumbnail_for(cur)),
+    return await cardimg.render(cardimg.render_queue_list, await covers.for_track(cur),
                                 item(cur), [item(t) for t in ups], fmt_duration(total) + " left" if total else "",
                                 await cardimg.fetch(config.WELCOME_IMAGE))
 

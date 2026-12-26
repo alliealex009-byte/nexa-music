@@ -1,6 +1,7 @@
 """Newer extras: /sleep (sleep timer)."""
 from pyrogram import Client, filters
 
+import os
 import config
 from database import credentials as cred
 from handlers.extras import duration_text, parse_delay
@@ -303,6 +304,26 @@ async def apicookies_cmd(client, message):
     if not text:
         return await message.reply_text(f"❌ No YouTube cookies saved in slot #{slot}. See /cookies, then /apicookies <slot>.")
     await message.reply_text(await ytapi.upload_cookies(text) + f"\n(from your youtube #{slot} account)")
+
+
+@Client.on_message(filters.command(["cover"]) & filters.private)
+async def cover_cmd(client, message):
+    """Owner only. /cover youtube on|off: may YouTube's image server be the LAST resort for a cover."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import covers
+
+    a = [x.lower() for x in message.command[1:]]
+    if len(a) == 2 and a[0] == "youtube" and a[1] in ("on", "off"):
+        covers.YOUTUBE_LAST_RESORT = a[1] == "on"
+        await cred.set_kv("cover_yt", "1" if covers.YOUTUBE_LAST_RESORT else "0")
+    try:
+        n = len(os.listdir(covers.DIR))
+    except OSError:
+        n = 0
+    await message.reply_text("🖼 Covers are fetched once and saved (" + str(n) + " saved). Order: saved → vault MP3 → JioSaavn → Deezer/iTunes → YouTube.\n"
+                             f"YouTube as the last resort: {'✅ ON' if covers.YOUTUBE_LAST_RESORT else '⛔ OFF (no cover then, banner instead)'}\n"
+                             "/cover youtube on|off")
 
 
 @Client.on_message(filters.command(["catalog"]) & filters.private)
