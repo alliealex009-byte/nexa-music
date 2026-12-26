@@ -289,6 +289,68 @@ async def vault_cmd(client, message):
                              "\n\n/vault set <channel id> · /vault on|off · /vault test · /vault fill on|off")
 
 
+@Client.on_message(filters.command(["apicookies"]) & filters.private)
+async def apicookies_cmd(client, message):
+    """Owner only. /apicookies [slot]: copy one of the bot's saved YouTube cookie accounts (default #3) to the YouTube API."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import ytapi
+
+    a = message.command[1:]
+    slot = int(a[0]) if a and a[0].isdigit() else 3
+    name = "youtube" if slot == 1 else f"youtube:{slot}"
+    text = await cred.get_cookies(name)
+    if not text:
+        return await message.reply_text(f"❌ No YouTube cookies saved in slot #{slot}. See /cookies, then /apicookies <slot>.")
+    await message.reply_text(await ytapi.upload_cookies(text) + f"\n(from your youtube #{slot} account)")
+
+
+@Client.on_message(filters.command(["catalog"]) & filters.private)
+async def catalog_cmd(client, message):
+    """Owner only. /catalog on|off: the Deezer + iTunes check that picks the famous song for an exact song name."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import catalog
+
+    a = message.command[1:]
+    if a[:1] in (["on"], ["off"]):
+        catalog.ENABLED = a[0] == "on"
+        await cred.set_kv("catalog_on", "1" if catalog.ENABLED else "0")
+    await message.reply_text(f"📚 Song catalogs (Deezer + iTunes): {'✅ ON' if catalog.ENABLED else '⛔ OFF'}\n"
+                             "They decide which song is meant when you type an exact song name. /catalog on|off · /whysearch <song>")
+
+
+@Client.on_message(filters.command(["whysearch"]) & filters.private)
+async def whysearch_cmd(client, message):
+    """Owner only. /whysearch <words>: what every source says for these words, and which song would be played."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    q = " ".join(message.command[1:]).strip()
+    if not q:
+        return await message.reply_text("Usage: /whysearch teri meri")
+    import asyncio as _a
+
+    from services import catalog, music_search, relevance, saavn
+
+    wait = await message.reply_text("🔎 Asking every source…")
+    yt, sv, cat = await _a.gather(music_search._youtube_search(q, 5, config.YT_KEYS_MODE), music_search._saavn_search(q, 4),
+                                  catalog.search(q), return_exceptions=True)
+    stored = await vault.search(q, 4)
+    pick = catalog.canonical(q, cat) if isinstance(cat, list) else None
+    L = [f"🔎 {q}"]
+    for name, rows in (("YouTube", yt), ("JioSaavn", sv), ("Vault", stored)):
+        L.append(f"\n{name}:")
+        rows = rows if isinstance(rows, list) else []
+        L += [f"  {i + 1}. {t.title[:60]}  [{relevance.score(q, t.title):.2f}, {t.views:,} views]" for i, t in enumerate(rows[:4])] or ["  (nothing)"]
+    L.append("\nCatalogs:")
+    L += [f"  {c.source}: {c.artist[:25]} - {c.title[:40]}  [fame {c.fame:,}{', EXACT' if catalog.exact(q, c.title, c.artist) else ''}]"
+          for c in (cat if isinstance(cat, list) else [])[:8]] or ["  (nothing)"]
+    L.append(f"\nCatalog pick: {pick.artist} - {pick.title} ({pick.source})" if pick else "\nCatalog pick: none (YouTube's answer stays)")
+    final = await music_search.resolve_many(q, 1)
+    L.append(f"▶️ Would play: {final[0].title[:70]}" if final else "▶️ Would play: nothing found")
+    await wait.edit_text("\n".join(L)[:4000])
+
+
 @Client.on_message(filters.command(["searchapi"]) & filters.private)
 async def searchapi_cmd(client, message):
     """Owner only. /searchapi  |  /searchapi set <url> [key]  |  /searchapi on|off"""
