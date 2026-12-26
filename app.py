@@ -128,6 +128,8 @@ async def main():
     config.VAULT_FILL_WORKERS = int((await _cred.get_kv("vf_workers")) or config.VAULT_FILL_WORKERS)
     config.VAULT_FILL_CAP = int((await _cred.get_kv("vf_cap")) or config.VAULT_FILL_CAP)
     config.VAULT_FILL_WINDOW = (await _cred.get_kv("vf_window")) or config.VAULT_FILL_WINDOW
+    from services import catalog as _catalog
+    _catalog.ENABLED = (await _cred.get_kv("catalog_on")) != "0"
     config.VAULT_FILL_PACE = float((await _cred.get_kv("vf_pace")) or config.VAULT_FILL_PACE)
     _hp = await _cred.get_kv("helper_proxy")  # owner-panel switch for helper proxies
     if _hp in ("0", "1"):
