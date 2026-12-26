@@ -71,6 +71,35 @@ def thumbnail_for(track: Track) -> str:
     return config.WELCOME_IMAGE or ""
 
 
+_COVER_HOSTS = (("ytimg.com", "YouTube"), ("ggpht.com", "YouTube"), ("googleusercontent.com", "YouTube"), ("saavncdn.com", "JioSaavn"),
+                ("dzcdn.net", "Deezer"), ("mzstatic.com", "Apple Music"), ("scdn.co", "Spotify"))
+
+
+def cover_source(track: Track) -> str:
+    """Where the card's picture comes from, in words."""
+    url = thumbnail_for(track)
+    if not url:
+        return "none"
+    if url == (config.WELCOME_IMAGE or None):
+        return "default banner"
+    host = (re.match(r"https?://([^/]+)", url) or [None, ""])[1].lower()
+    for part, name in _COVER_HOSTS:
+        if host.endswith(part):
+            return name
+    return host or "unknown"
+
+
+def source_line(track: Track) -> str:
+    """'Song vault · found on YouTube' / 'YouTube API' / 'JioSaavn': where the audio comes from and where the song was found."""
+    found = {"youtube": "YouTube", "saavn": "JioSaavn"}.get((track.source or "").lower(), "")
+    via = track.via or ""
+    if not via:
+        return found
+    if found and found.lower() not in via.lower():
+        return f"{via} · found on {found}"
+    return via
+
+
 def caption(chat_id: int, track: Track, settings: dict, lines: list | None = None, lang: str = "en") -> str:
     paused = chat_id in player.manual_paused or chat_id in player.auto_paused
     pos = player.position(chat_id)
@@ -81,6 +110,9 @@ def caption(chat_id: int, track: Track, settings: dict, lines: list | None = Non
     dur = fmt_clock(track.duration) if track.duration else "LIVE"
     body = [f"<b>TRACK:</b> {name}{extra}", f"<b>DURATION:</b> {dur}",
             f"<b>REQUESTED BY:</b> {esc(track.requested_name or '—')}"]
+    if source_line(track):
+        body.append(f"<b>SOURCE:</b> {esc(source_line(track))}")
+    body.append(f"<b>COVER:</b> {esc(cover_source(track))}")
     if settings.get("karaoke") and lines:
         prev, words, nxt = lyrics.window(lines, pos + 0.5)
         if words:  # the line being sung in bold, the one before and after in italics, so people can sing along
