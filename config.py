@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "6.89"
+VERSION = "6.90"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -137,8 +137,8 @@ VAULT_FADE = os.getenv("VAULT_FADE", "1") != "0"  # soft start (0.8 s) and soft 
 VAULT_SEARCH = True  # search the vault before YouTube/JioSaavn (owner: /vault search on|off)
 VAULT_BITRATE = os.getenv("VAULT_BITRATE", "192k")
 VAULT_MAX_MB = _int("VAULT_MAX_MB", 19)  # Telegram bots can fetch back at most 20 MB
-CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 21600)  # a song not played for this long leaves the cache
-CACHE_MAX_MB = _int("CACHE_MAX_MB", 300)  # total cache size cap; the least recently used songs go first
+CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 7 * 86400)  # a song not played for this long leaves the cache
+CACHE_MAX_MB = _int("CACHE_MAX_MB", 10240)  # total cache size cap; the least recently used songs go first
 CACHE_MIN_FREE_PCT = _int("CACHE_MIN_FREE_PCT", 10)  # also evict when the disk has less than this % free
 MAX_TG_FILE_MB = _int("MAX_TG_FILE_MB", 200)
 CARD_WIDTH = _int("CARD_WIDTH", 0)  # width (px) of the cards sent to chats; 0 = full size (1280). Smaller opens faster
