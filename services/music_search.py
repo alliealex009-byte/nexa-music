@@ -10,7 +10,7 @@ from dataclasses import replace
 import yt_dlp
 
 import config
-from services import link_resolver, relevance, saavn, searchapi, youtube_api, ytapi, ytdlp_util
+from services import catalog, link_resolver, relevance, saavn, searchapi, youtube_api, ytapi, ytdlp_util
 from services.models import Track
 from utils.text import fmt_duration  # noqa: F401  (re-exported for handlers)
 
@@ -155,6 +155,42 @@ def _more(primary: list[Track], others: list[Track]) -> list[Track]:
     return out
 
 
+LOW, HINT_MIN = 0.5, 0.55  # below LOW nothing matched; a JioSaavn/catalog song scoring HINT_MIN+ is a likely "did you mean"
+
+
+async def _name_upload(title: str, artist: str, mode: str) -> Track | None:
+    """YouTube's own upload of the song called `title` by `artist` (first clean result that really has that name)."""
+    from utils.versions import is_altered
+
+    main = catalog.main_title(title) or title
+    try:
+        found = await asyncio.wait_for(_youtube_search(f"{main} {artist}".strip(), 6, mode), 15)
+    except Exception:  # noqa: BLE001
+        return None
+    for t in found:
+        if not is_altered(t.title) and not (t.duration and t.duration < SHORT_SECONDS) and relevance.score(main, t.title, artist) >= relevance.GOOD:
+            t.pinned = True
+            return t
+    return None
+
+
+async def _canonical_upload(pick, mode: str) -> Track | None:
+    """The YouTube upload of the song the catalogs say is meant (searched by its real name + artist)."""
+    from utils.versions import is_altered
+
+    try:
+        found = await asyncio.wait_for(_youtube_search(f"{pick.title} {pick.artist}".strip(), 6, mode), 15)
+    except Exception:  # noqa: BLE001
+        return None
+    for t in found:
+        if is_altered(t.title) or (t.duration and t.duration < SHORT_SECONDS):
+            continue
+        if relevance.score(catalog.main_title(pick.title), t.title, pick.artist) >= relevance.GOOD:
+            t.pinned = True
+            return t  # searched by name + artist: YouTube's first clean answer is the song's own upload
+    return None
+
+
 async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) -> list[Track]:
     """YouTube and JioSaavn are asked at the same time. YouTube's answer is used unless JioSaavn's is clearly a better
     match for the words typed (JioSaavn is strict about titles and misses many songs; YouTube forgives spelling). A
@@ -169,11 +205,14 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
         stored = []
     if stored:
         sc, ordered = _verdict(query, stored)
-        if sc >= 0.97 or any(t.plays >= 5 for t in ordered[:1]):
+        # only a song whose NAME is what was typed is used without asking anyone ("teri meri" must not play the
+        # stored "Teri Meri Kahaani" when the famous "Teri Meri" exists)
+        if catalog.exact(query, ordered[0].title.split(" - ", 1)[-1], ordered[0].title.split(" - ", 1)[0]):
             log.info("search %r -> vault (match %.2f): %s", query[:60], sc, ordered[0].title[:70])
             return ordered
     yt_task = asyncio.ensure_future(_youtube_search(query, limit, mode))
     sv_task = asyncio.ensure_future(_saavn_search(query, limit))
+    cat_task = asyncio.ensure_future(catalog.search(query)) if allow_keys and catalog.ENABLED else None
     try:
         yt = await yt_task
     except Exception:  # noqa: BLE001
@@ -195,12 +234,37 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
         if not rough[1]:
             return []
         score, chosen, name = rough
+    note = ""
+    cat_list: list = []
+    if cat_task is not None:
+        pick = None
+        try:
+            cat_list = await cat_task
+            pick = catalog.canonical(query, cat_list)
+        except Exception:  # noqa: BLE001
+            pick = None
+        if pick and not (chosen and catalog.confirmed(pick, chosen[0].title)):
+            better = await _canonical_upload(pick, mode)
+            if better:
+                chosen, name, note = _more([better], chosen), "catalog", f" [{pick.source}: {pick.artist} - {pick.title}]"
+    if score < LOW and cat_task is not None and not note:
+        # Nothing matches what was typed (a misspelt title: "gamcha bichaye ke"). JioSaavn and the catalogs spell songs
+        # properly and forgive typos: if one of them has a close song, search YouTube for that song's real name.
+        hints = [(relevance.score(query, c.title, c.artist), c.title, c.artist, c.source) for c in cat_list]
+        hints += [(relevance.score(query, t.title), t.title, "", "JioSaavn") for t in sv_ord[:3]]
+        hints = [h for h in hints if h[0] >= HINT_MIN]
+        if hints:
+            hsc, htitle, hart, hsrc = max(hints, key=lambda h: h[0])
+            fixed = await _name_upload(htitle, hart, mode)
+            if fixed:
+                chosen, name, note = _more([fixed], chosen), "corrected", f" [{hsrc}: {hart} {htitle}]".replace("  ", " ")
+                score = hsc
     others = [x for x in (yt, sv_ord, st_ord) if x is not chosen]
     result = chosen
     for o in others:
         result = _more(result, o)
-    log.info("search %r -> %s (match %.2f; YouTube %.2f, JioSaavn %.2f, vault %.2f): %s", query[:50], name, score, yt_sc,
-             sv_sc, st_sc, chosen[0].title[:60])
+    log.info("search %r -> %s (match %.2f; YouTube %.2f, JioSaavn %.2f, vault %.2f): %s%s", query[:50], name, score, yt_sc,
+             sv_sc, st_sc, chosen[0].title[:60], note)
     return result[: max(limit, 1)]
 
 
@@ -322,7 +386,9 @@ def rerank(query: str, tracks: list[Track]) -> list[Track]:
     The search engine's own order still counts, so a good top result stays on top."""
     ask, words = _asked(query)
     top = max((t.views for t in tracks), default=0)
-    return [t for _, t in sorted(enumerate(tracks), key=lambda it: -_score(query, it[0], it[1], ask, words, top))]
+    out = [t for _, t in sorted(enumerate(tracks), key=lambda it: -_score(query, it[0], it[1], ask, words, top))]
+    pinned = [t for t in out if t.pinned]
+    return pinned + [t for t in out if not t.pinned]
 
 
 STRONG = 0.85  # a result this close to what was typed (and a normal version) is taken at once, without waiting for the other platform
@@ -395,10 +461,8 @@ async def resolve_many(query: str, limit: int = 1, allow_saavn: bool = True) -> 
     query = query.strip()
     if URL_RE.match(query):
         return await _from_url(query, max(limit, 1))
-    if config.SAAVN_FIRST and allow_saavn:
-        both = await _search_both(query)
-        if both:
-            return both
+    # The "JioSaavn first" switch only decides where the AUDIO comes from (audio_provider). What song is meant is always
+    # decided by the YouTube-first search with JioSaavn, catalogs and vault as helpers (so a strict JioSaavn title can't win).
     known = await _from_memory(query)  # the same request was answered before: straight from the vault, no search
     if known:
         return [known]
