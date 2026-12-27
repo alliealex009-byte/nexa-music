@@ -9,3 +9,4 @@ psutil>=5.9.0
 python-dotenv>=1.0.0
 pymongo[srv]>=4.13
 pillow>=10.0.0
+py-yt-search>=0.8.2
