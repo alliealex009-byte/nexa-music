@@ -132,7 +132,7 @@ def _scrape_duration(d) -> int:
 
 async def _scrape_search(query: str, limit: int) -> list[Track]:
     try:
-        rows = await asyncio.wait_for(_scrape_work(query, limit), 12)
+        rows = await asyncio.wait_for(_scrape_work(query, limit), 6)
     except Exception:  # noqa: BLE001
         return []
     out = []
@@ -154,12 +154,15 @@ async def _scrape_search(query: str, limit: int) -> list[Track]:
 
 
 async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
-    """YouTube first: it forgives wrong spelling and knows which upload is the popular one. Own API -> yt-dlp ->
+    """YouTube first: it forgives wrong spelling and knows which upload is the popular one. Scraping library -> own API -> yt-dlp ->
     (keys, if the owner allowed) -> the search service as the last resort."""
     if mode == "first":
         got = await _keys_search(query, limit)
         if got:
             return got
+    got = await _scrape_search(query, limit)  # primary: the scraping library (no yt-dlp, no key); the others catch a failure
+    if got:
+        return got
     if ytapi.usable():
         try:
             own = await asyncio.wait_for(ytapi.search(query, limit), 12)
@@ -174,9 +177,6 @@ async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
             return tracks
     except Exception:  # noqa: BLE001
         pass
-    got = await _scrape_search(query, limit)  # the scraping library: no yt-dlp, no key, a different road to the same results
-    if got:
-        return got
     if mode == "backup":
         got = await _keys_search(query, limit)
         if got:
