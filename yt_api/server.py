@@ -178,7 +178,8 @@ def make_server(engine: Engine, store: Store, admin_token: str = "", host: str =
                 if not n or n > 2_000_000:
                     return self._json(400, {"error": "send the cookies.txt text (max 2 MB)"})
                 try:
-                    count = engine.save_cookies(self.rfile.read(n).decode("utf-8", "replace"))
+                    slot = int((qs.get("slot") or ["1"])[0]) if (qs.get("slot") or ["1"])[0].isdigit() else 1
+                    count = engine.save_cookies(self.rfile.read(n).decode("utf-8", "replace"), slot)
                 except EngineError as e:
                     return self._json(e.status, {"error": e.message})
                 return self._json(200, {"ok": True, "cookies": count})

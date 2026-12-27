@@ -1,5 +1,6 @@
 """The yt-dlp side of the API: search, info and cached audio files. Uses its own cookies and proxies."""
 import glob
+import random
 import logging
 import os
 import re
@@ -45,6 +46,12 @@ class Engine:
         self._proxy_i = 0
         self._blocked_until = 0.0
 
+    def cookie_files(self) -> list[str]:
+        return sorted(glob.glob(os.path.join(self.data_dir, "cookies*.txt")))
+
+    def _slot_path(self, slot: int) -> str:
+        return self.cookies_file if slot <= 1 else os.path.join(self.data_dir, f"cookies{slot}.txt")
+
     # ---- plumbing ----------------------------------------------------------------------------------
     def _proxies(self) -> list[str]:
         try:
@@ -68,10 +75,11 @@ class Engine:
         """Cookies (copied, so yt-dlp can't change the original) + direct, then each proxy when YouTube blocks us."""
         import yt_dlp  # noqa: F401  (imported here so the module loads without it for tests)
         jar = None
-        if os.path.exists(self.cookies_file):
+        files = self.cookie_files()
+        if files:  # several accounts: a different one for each request, so no single account carries all the traffic
             fd, jar = tempfile.mkstemp(suffix=".txt")
             os.close(fd)
-            shutil.copyfile(self.cookies_file, jar)
+            shutil.copyfile(random.choice(files), jar)
         try:
             plan = [None] + self._proxies()
             if time.time() < self._blocked_until and len(plan) > 1:
@@ -198,7 +206,7 @@ class Engine:
             except OSError:
                 pass
 
-    def save_cookies(self, text: str) -> int:
+    def save_cookies(self, text: str, slot: int = 1) -> int:
         """Store a Netscape cookies.txt. Returns how many YouTube/Google cookies it has; raises EngineError if none."""
         lines = [ln for ln in text.replace("\r\n", "\n").split("\n")]
         count = sum(1 for ln in lines if ln.strip() and not ln.startswith("#") and ln.count("\t") >= 6
@@ -207,25 +215,29 @@ class Engine:
             raise EngineError(400, "no YouTube/Google cookies found: send the Netscape cookies.txt export")
         if not text.lstrip().startswith("# Netscape") and not text.lstrip().startswith("# HTTP Cookie"):
             text = "# Netscape HTTP Cookie File\n" + text
-        tmp = self.cookies_file + ".tmp"
+        target = self._slot_path(max(1, min(slot, 9)))
+        tmp = target + ".tmp"
         with open(tmp, "w") as f:
             f.write(text)
-        os.replace(tmp, self.cookies_file)
+        os.replace(tmp, target)
         try:
-            os.chmod(self.cookies_file, 0o600)
+            os.chmod(target, 0o600)
         except OSError:
             pass
         self._blocked_until = 0.0
         return count
 
     def remove_cookies(self) -> bool:
-        try:
-            os.remove(self.cookies_file)
-            return True
-        except OSError:
-            return False
+        done = False
+        for path in self.cookie_files():
+            try:
+                os.remove(path)
+                done = True
+            except OSError:
+                pass
+        return done
 
     def stats(self) -> dict:
         files = glob.glob(os.path.join(self.cache_dir, "*"))
         return {"cached_files": len(files), "cache_mb": round(sum(os.path.getsize(p) for p in files) / 1048576, 1),
-                "cookies": os.path.exists(self.cookies_file), "proxies": len(self._proxies())}
+                "cookies": len(self.cookie_files()), "proxies": len(self._proxies())}
