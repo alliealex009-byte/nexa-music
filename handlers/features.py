@@ -292,18 +292,25 @@ async def vault_cmd(client, message):
 
 @Client.on_message(filters.command(["apicookies"]) & filters.private)
 async def apicookies_cmd(client, message):
-    """Owner only. /apicookies [slot]: copy one of the bot's saved YouTube cookie accounts (default #3) to the YouTube API."""
+    """Owner only. /apicookies [slot]: copy the bot's saved YouTube cookie accounts (all, or one slot) to the YouTube API."""
     if not message.from_user or not is_owner(message.from_user.id):
         return
     from services import ytapi
 
     a = message.command[1:]
-    slot = int(a[0]) if a and a[0].isdigit() else 3
-    name = "youtube" if slot == 1 else f"youtube:{slot}"
-    text = await cred.get_cookies(name)
-    if not text:
-        return await message.reply_text(f"❌ No YouTube cookies saved in slot #{slot}. See /cookies, then /apicookies <slot>.")
-    await message.reply_text(await ytapi.upload_cookies(text) + f"\n(from your youtube #{slot} account)")
+    slots = [int(a[0])] if a and a[0].isdigit() else [1, 2, 3, 4, 5]
+    lines = []
+    for slot in slots:
+        name = "youtube" if slot == 1 else f"youtube:{slot}"
+        text = await cred.get_cookies(name)
+        if not text:
+            if len(slots) == 1:
+                lines.append(f"❌ No YouTube cookies saved in slot #{slot}. See /cookies.")
+            continue
+        lines.append(await ytapi.upload_cookies(text, slot) + f" (your youtube #{slot})")
+    if not lines:
+        lines = ["❌ No YouTube cookie accounts saved. See /cookies."]
+    await message.reply_text("\n".join(lines) + "\n\nThe API now uses a different account for each request. /apicookies copies all of them, /apicookies <slot> just one.")
 
 
 @Client.on_message(filters.command(["cover"]) & filters.private)
