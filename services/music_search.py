@@ -354,7 +354,7 @@ def similarity(query: str, title: str) -> float:
     return max(max(SequenceMatcher(None, q, x).ratio() for x in parts), 0.9 * cover)
 
 
-def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, top_views: int = 0) -> float:
+def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, top_views: int = 0, ref_dur: int = 0) -> float:
     from utils.versions import VERSION_WORDS, is_altered
 
     title = t.title or ""
@@ -364,8 +364,10 @@ def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, 
         sc += 3.5 * (math.log10(t.views + 1) / math.log10(top_views + 1)) ** 2  # the famous upload beats a small re-upload
     if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
         sc -= 10
-    if title.count("#") >= 2:
+    if title.count("#") >= 4:  # tag spam; official Bhojpuri/Haryanvi uploads carry 2-3 hashtags ("#Video | #Pawan Singh"), so those are fine
         sc -= 3
+    if ref_dur and t.duration and t.duration < 0.72 * ref_dur:
+        sc -= 2.5  # much shorter than the other uploads of this same song: a clip or cut-down version, not the full song
     if is_altered(title) and not asked_altered:
         sc -= 20  # a remix/reprise/cover is never picked while a normal version is among the results
     if asked_words and any(m.group(0).lower() in asked_words for m in VERSION_WORDS.finditer(title)):
@@ -386,7 +388,11 @@ def rerank(query: str, tracks: list[Track]) -> list[Track]:
     The search engine's own order still counts, so a good top result stays on top."""
     ask, words = _asked(query)
     top = max((t.views for t in tracks), default=0)
-    out = [t for _, t in sorted(enumerate(tracks), key=lambda it: -_score(query, it[0], it[1], ask, words, top))]
+    sims = [similarity(query, t.title or "") for t in tracks]
+    best = max(sims, default=0)
+    # length of the full song: the longest normal-length upload among the results that match the request about as well as the best
+    ref = max((t.duration for t, sm in zip(tracks, sims) if t.duration and t.duration <= 480 and sm >= best - 0.15), default=0)
+    out = [t for _, t in sorted(enumerate(tracks), key=lambda it: -_score(query, it[0], it[1], ask, words, top, ref))]
     pinned = [t for t in out if t.pinned]
     return pinned + [t for t in out if not t.pinned]
 

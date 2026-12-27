@@ -22,8 +22,58 @@ _VERSIONS = ("remix", "slowed", "reverb", "lofi", "lo-fi", "8d", "cover", "karao
 _WORD = re.compile(r"\w+", re.U)
 
 
+_CONS = {"क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+         "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n", "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+         "प": "p", "फ": "f", "ब": "b", "भ": "bh", "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh",
+         "ष": "sh", "स": "s", "ह": "h", "ळ": "l", "क़": "k", "ख़": "kh", "ग़": "g", "ज़": "j", "ड़": "r", "ढ़": "rh", "फ़": "f"}
+_VOW = {"अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+        "ऑ": "o", "ऍ": "e"}
+_MATRA = {"ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+          "ॉ": "o", "ॅ": "e"}
+_DEV = re.compile(r"[\u0900-\u097F]+")
+
+
+def _translit_word(w: str) -> str:
+    """Devanagari word -> rough Hinglish (galiyan, ek villain). Long vowels are written short so it fuzzy-matches."""
+    w = w.replace("\u093c", "")  # nukta: the dotted letters are rare and sound close
+    out = []
+    i = 0
+    while i < len(w):
+        c = w[i]
+        if c in _CONS:
+            nxt = w[i + 1] if i + 1 < len(w) else ""
+            out.append(_CONS[c])
+            if nxt == "\u094d":  # halant: no vowel
+                i += 2
+                continue
+            if nxt in _MATRA:
+                out.append(_MATRA[nxt])
+                i += 2
+                continue
+            # inherent 'a' but not at the end of a word
+            if i + 1 < len(w) and nxt not in ("\u0902", "\u0901", "\u0903"):
+                out.append("a")
+            elif i + 1 < len(w):
+                out.append("a")
+        elif c in _VOW:
+            out.append(_VOW[c])
+        elif c in ("\u0902", "\u0901"):
+            out.append("n")
+        elif c == "\u0903":
+            out.append("h")
+        i += 1
+    return "".join(out)
+
+
+def translit(text: str) -> str:
+    return _DEV.sub(lambda m: _translit_word(m.group(0)), text or "")
+
+
 def tokens(text: str) -> list[str]:
-    return [w for w in _WORD.findall((text or "").lower()) if w]
+    text = (text or "").lower()
+    if any("\u0900" <= c <= "\u097f" for c in text):
+        text = translit(text)  # Hindi-script titles ("गलियाँ") become Latin words so they can match what people type
+    return [w for w in _WORD.findall(text) if w]
 
 
 def _significant(words: list[str]) -> list[str]:
@@ -32,6 +82,9 @@ def _significant(words: list[str]) -> list[str]:
 
 
 def _same(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    a, b = a.replace("w", "v"), b.replace("w", "v")  # pawan / pavan
     if a == b:
         return True
     if len(a) < 4 or len(b) < 4 or a[0] != b[0]:
