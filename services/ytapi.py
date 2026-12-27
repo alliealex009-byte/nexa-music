@@ -153,7 +153,7 @@ async def test() -> str:
     _rest_until, _fails, _streak = 0.0, 0, 0
     return (f"✅ Working — search returned {n} result(s) in {time.time() - t0:.1f}s. "
             f"Cache: {health.get('cached_files', '?')} songs, {health.get('cache_mb', '?')} MB · "
-            f"cookies {'✅' if health.get('cookies') else '—'} · proxies {health.get('proxies', 0)}.")
+            f"cookies {('✅ ' + str(health.get('cookies')) + ' account(s)') if health.get('cookies') else '—'} · proxies {health.get('proxies', 0)}.")
 
 
 def status_line() -> str:
@@ -171,15 +171,15 @@ async def _admin(method: str, path: str, body: bytes | None = None) -> dict:
                                    {"X-Admin-Token": config.YTAPI_ADMIN, "Content-Type": "text/plain"})
 
 
-async def upload_cookies(text: str) -> str:
+async def upload_cookies(text: str, slot: int = 1) -> str:
     """Send a cookies.txt to the API (its own cookies, apart from the bot's)."""
     try:
-        data = await _admin("POST", "/admin/cookies", text.encode("utf-8"))
+        data = await _admin("POST", f"/admin/cookies?slot={slot}", text.encode("utf-8"))
     except YtApiError as e:
         if e.status == 403 and config.YTAPI_ADMIN:
             return "❌ The API refused the admin token. Use the ADMIN_TOKEN from your docker-compose.yml."
         return f"❌ {e.message}"
-    return f"✅ Saved {data.get('cookies', '?')} cookies in the API. It uses them from the next song."
+    return f"✅ Saved {data.get('cookies', '?')} cookies in the API (account {slot}). It uses them from the next song."
 
 
 async def remove_cookies() -> str:

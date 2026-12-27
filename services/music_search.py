@@ -101,6 +101,58 @@ def _verdict(query: str, found: list[Track]) -> tuple[float, list[Track]]:
     return (ranked[0][0] if ranked else 0.0), [t for _, t in ranked]
 
 
+def _scrape_work(query: str, limit: int):
+    """py-yt-search: reads YouTube's own search page, no yt-dlp and no key. Optional: missing library = skipped."""
+    from py_yt import VideosSearch  # noqa: WPS433
+
+    async def run():
+        res = await VideosSearch(query, limit=limit, with_live=False).next()
+        return (res or {}).get("result") or []
+    return run()
+
+
+def _scrape_views(v) -> int:
+    t = str((v or {}).get("short") if isinstance(v, dict) else v or "").lower().replace(",", "")
+    m = re.search(r"([\d.]+)\s*([kmb])?", t)
+    if not m:
+        return 0
+    return int(float(m.group(1)) * {"k": 1e3, "m": 1e6, "b": 1e9}.get(m.group(2) or "", 1))
+
+
+def _scrape_duration(d) -> int:
+    try:
+        parts = [int(x) for x in str(d or "").split(":")]
+    except ValueError:
+        return 0
+    n = 0
+    for x in parts:
+        n = n * 60 + x
+    return n
+
+
+async def _scrape_search(query: str, limit: int) -> list[Track]:
+    try:
+        rows = await asyncio.wait_for(_scrape_work(query, limit), 12)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for r in rows:
+        try:
+            vid = r.get("id")
+            if not vid:
+                continue
+            out.append(Track(
+                title=r.get("title") or "Unknown",
+                url=f"https://www.youtube.com/watch?v={vid}",
+                duration=_scrape_duration(r.get("duration")),
+                thumbnail=((r.get("thumbnails") or [{}])[-1].get("url") or "").split("?")[0],
+                views=_scrape_views(r.get("viewCount")),
+            ))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
     """YouTube first: it forgives wrong spelling and knows which upload is the popular one. Own API -> yt-dlp ->
     (keys, if the owner allowed) -> the search service as the last resort."""
@@ -122,6 +174,9 @@ async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
             return tracks
     except Exception:  # noqa: BLE001
         pass
+    got = await _scrape_search(query, limit)  # the scraping library: no yt-dlp, no key, a different road to the same results
+    if got:
+        return got
     if mode == "backup":
         got = await _keys_search(query, limit)
         if got:
