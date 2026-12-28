@@ -1,0 +1,26 @@
+# An extra YouTube API node: run this on any other server (second Oracle VPS, small VPS ...).
+# Every node has its own IP address and cookies, so YouTube blocks them separately. The bot rotates over all nodes.
+#
+#   git clone <your repo> && cd <repo>      (or git pull if it is already there)
+#   sudo docker compose -f docker-compose.yt-node.yml up -d --build
+#   sudo docker compose -f docker-compose.yt-node.yml exec yt-api python -m yt_api.admin add main-bot --daily 100000 --rpm 600
+#     -> shows the KEY once. Then in the bot (private chat):  /apinodes add vps2 http://THIS-SERVER-IP:8080 KEY ADMIN_TOKEN
+#
+# SECURITY: the key travels in every request. Open port 8080 ONLY to the main server's IP address (Oracle: Networking ->
+# Security List / ufw), or put HTTPS in front (Cloudflare Tunnel) or use Tailscale and give its 100.x address.
+services:
+  yt-api:
+    build:
+      context: .
+      dockerfile: yt_api/Dockerfile
+    container_name: yt-api
+    restart: unless-stopped
+    environment:
+      - ADMIN_TOKEN=change-this-to-a-long-random-text
+      - CACHE_MAX_GB=5
+      - MAX_CONCURRENT=3
+      - MAX_MINUTES=180
+    volumes:
+      - ./yt-api-data:/data
+    ports:
+      - "8080:8080"

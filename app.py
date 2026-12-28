@@ -103,6 +103,8 @@ async def main():
     config.YTAPI_URL = (await _cred.get_kv("ytapi_url")) or config.YTAPI_URL
     config.YTAPI_KEY = (await _cred.get_kv("ytapi_key")) or config.YTAPI_KEY
     config.YTAPI_ADMIN = (await _cred.get_kv("ytapi_admin")) or config.YTAPI_ADMIN
+    from services import ytapi as _ytapi
+    _ytapi.load_extra(await _cred.get_kv("ytapi_nodes") or "[]")
     _yb = await _cred.get_kv("yt_cookies_backup")
     if _yb in ("0", "1"):
         config.YT_COOKIES_BACKUP = _yb == "1"
