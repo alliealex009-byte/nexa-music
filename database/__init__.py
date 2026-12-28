@@ -207,6 +207,10 @@ async def init_db():
         if not await cur.fetchone():  # one time: old remembered searches are dropped (the vault remembers requests now)
             await db.execute("DELETE FROM search_cache")
             await db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('sc_purge_v97', '1')")
+        cur = await db.execute("SELECT value FROM kv WHERE key = 'vq_purge_v115'")
+        if not await cur.fetchone():  # one time: remembered typed requests are dropped (some had locked in a wrong song)
+            await db.execute("DELETE FROM vault_query")
+            await db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('vq_purge_v115', '1')")
         cur = await db.execute("SELECT value FROM kv WHERE key = 'defaults_v8'")
         if not await cur.fetchone():  # one time: silent + delete commands on; auto-delete and autoplay off
             await db.execute("UPDATE groups SET silent = 1, delete_commands = 1, auto_delete = 0, autoplay = 0")

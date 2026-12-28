@@ -116,6 +116,13 @@ async def query_forget_key(key: str) -> None:
         await db.commit()
 
 
+async def query_delete(q: str) -> int:
+    async with connect() as db:
+        cur = await db.execute("DELETE FROM vault_query WHERE q=?", (q,))
+        await db.commit()
+        return cur.rowcount or 0
+
+
 async def stats() -> dict:
     async with connect() as db:
         cur = await db.execute("SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(plays),0) FROM vault WHERE key NOT LIKE 'n:%'")
