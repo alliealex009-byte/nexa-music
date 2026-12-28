@@ -130,10 +130,17 @@ def _scrape_duration(d) -> int:
     return n
 
 
+_scrape_warned = False
+
+
 async def _scrape_search(query: str, limit: int) -> list[Track]:
+    global _scrape_warned
     try:
         rows = await asyncio.wait_for(_scrape_work(query, limit), 6)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        if not _scrape_warned:  # once, so the log shows WHY the library is not answering (missing, blocked, changed)
+            _scrape_warned = True
+            log.warning("scraper (py-yt-search) is not answering: %s %s", type(e).__name__, str(e)[:120])
         return []
     out = []
     for r in rows:
@@ -150,6 +157,7 @@ async def _scrape_search(query: str, limit: int) -> list[Track]:
             ))
         except Exception:  # noqa: BLE001
             continue
+    log.info("scraper: %d result(s) for %r", len(out), query[:40]) if out else log.info("scraper: no usable result for %r (first row: %s)", query[:40], str(rows[:1])[:160])
     return out
 
 
@@ -229,6 +237,20 @@ async def _name_upload(title: str, artist: str, mode: str) -> Track | None:
     return None
 
 
+def _named(query: str, title: str) -> bool:
+    """True when the title starts with the very name that was typed, spelled alike enough ("mubarika mubarika" ~ "Mubarakaan
+    Mubarakaan | Wedding Song | ..."). Words typed that belong to the rest of the title (wedding, song) are ignored."""
+    import difflib
+
+    main = catalog.main_title(title) or title
+    mt = relevance.tokens(main)
+    rest = set(relevance.tokens(title)) - set(mt)
+    q = [w for w in relevance.tokens(query) if w not in rest and w not in ("song", "songs", "full", "video", "audio")]
+    if not q or len(q) != len(mt):
+        return False
+    return all(a[:3] == b[:3] and (relevance._same(a, b) or difflib.SequenceMatcher(None, relevance._fold(a), relevance._fold(b)).ratio() >= 0.75) for a, b in zip(q, mt))
+
+
 async def _canonical_upload(pick, mode: str) -> Track | None:
     """The YouTube upload of the song the catalogs say is meant (searched by its real name + artist)."""
     from utils.versions import is_altered
@@ -298,7 +320,13 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
             pick = catalog.canonical(query, cat_list)
         except Exception:  # noqa: BLE001
             pick = None
-        if pick and not (chosen and catalog.confirmed(pick, chosen[0].title)):
+        from utils.versions import is_altered as _alt
+
+        # YouTube's own top answer already carries this very song name (e.g. "Mubarakaan Mubarakaan | Wedding Song | ...")
+        # and is a normal version: that is the song, the same as the other bots would play. The catalogs stay out of it.
+        yt_ok = bool(chosen and _named(query, chosen[0].title) and not _alt(chosen[0].title)
+                     and not (chosen[0].duration and chosen[0].duration < SHORT_SECONDS))
+        if pick and not yt_ok and not (chosen and catalog.confirmed(pick, chosen[0].title)):
             better = await _canonical_upload(pick, mode)
             if better:
                 chosen, name, note = _more([better], chosen), "catalog", f" [{pick.source}: {pick.artist} - {pick.title}]"
@@ -414,7 +442,9 @@ def _score(query: str, i: int, t: Track, asked_altered: bool, asked_words: set, 
 
     title = t.title or ""
     low = title.lower()
-    sc = -0.5 * i + 8 * similarity(query, title)
+    # Once a title matches well enough, a slightly closer spelling must not beat YouTube's own order or the famous upload:
+    # the match counts in full only up to 0.7, then position and popularity decide (like the other bots: the top result, unless it is wrong).
+    sc = -1.0 * i + 8 * min(similarity(query, title), 0.7)
     if t.views and top_views > 1:
         sc += 3.5 * (math.log10(t.views + 1) / math.log10(top_views + 1)) ** 2  # the famous upload beats a small re-upload
     if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in low:
