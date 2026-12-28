@@ -349,6 +349,27 @@ async def apinodes_cmd(client, message):
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
+@Client.on_message(filters.command(["vaultjobs"]))
+async def vaultjobs_cmd(client, message):
+    """Owner only: the playlist songs waiting for the vault worker (second VPS). /vaultjobs retry = try the failed ones again."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import vault_jobs
+
+    if not config.MONGO_URL:
+        return await message.reply_text("❌ MongoDB is not configured (MONGO_URL), the worker and this bot share it.")
+    try:
+        if message.command[1:2] == ["retry"]:
+            n = await vault_jobs.retry_failed()
+            return await message.reply_text(f"🔁 {n} failed song(s) will be tried again.")
+        c = await vault_jobs.counts()
+    except Exception as e:  # noqa: BLE001
+        return await message.reply_text(f"❌ MongoDB not reachable: {type(e).__name__}")
+    await message.reply_text(f"📥 Playlist songs for the vault worker\nWaiting: {c['pending']} · being stored: {c['working']} · "
+                             f"stored: {c['done']} · gave up: {c['failed']}\n\nThe second VPS takes them one by one (about one every "
+                             f"{int(vault_jobs.PACE)} s). /vaultjobs retry")
+
+
 @Client.on_message(filters.command(["searchmode"]))
 async def searchmode_cmd(client, message):
     """Owner only: /searchmode like (YouTube's first good result, like the other bots) | smart (our own ranking by views etc.)"""
