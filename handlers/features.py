@@ -349,6 +349,21 @@ async def apinodes_cmd(client, message):
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
+@Client.on_message(filters.command(["forget"]))
+async def forget_cmd(client, message):
+    """Owner only: /forget <the words you typed> - the bot searches that request fresh next time (a wrong remembered pick)."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import music_search
+
+    words = " ".join(message.command[1:]).strip()
+    if not words:
+        return await message.reply_text("/forget &lt;the words you typed&gt; — e.g. /forget mubarika mubarika")
+    n = await vault.forget_query(words)
+    music_search._cache.clear() if hasattr(music_search, "_cache") else None
+    await message.reply_text("🧹 Forgotten. The next play searches it fresh." if n else "ℹ️ I had nothing remembered for those words (the next play searches fresh anyway).")
+
+
 @Client.on_message(filters.command(["trending"]))
 async def trending_cmd(client, message):
     """Owner only: the YouTube Music trending collector (stores song data in MongoDB, posts it to a channel)."""
@@ -389,6 +404,10 @@ async def trending_cmd(client, message):
         attr = yt.KV_KEYS[a[1]]
         setattr(yt.Settings, attr, type(getattr(yt.Settings, attr))(float(a[2])))
         return await message.reply_text(f"✅ {a[1]} = {a[2]}")
+    if sub == "vault" and len(a) > 1 and a[1] in ("on", "off"):
+        yt.Settings.vault_save = a[1] == "on"
+        await cred.set_kv("ytm_vault", "1" if a[1] == "on" else "0")
+        return await message.reply_text(f"💾 Saving collected songs into the vault: {a[1].upper()}")
     if sub == "radio":
         arg = a[1] if len(a) > 1 else ""
         if arg == "here" and message.chat.type.name in ("GROUP", "SUPERGROUP"):
@@ -415,7 +434,7 @@ async def trending_cmd(client, message):
             return await message.reply_text(f"✅ get_explore works. Sections: {keys}")
         except Exception as e:  # noqa: BLE001
             return await message.reply_text(f"❌ {type(e).__name__}: {str(e)[:200]}")
-    await message.reply_text("/trending start | stop | status | stats | collect | probe\n/trending radio here | &lt;group id&gt; | off\n/trending channel &lt;id&gt; (0 = log chat)\n"
+    await message.reply_text("/trending start | stop | status | stats | collect | probe\n/trending radio here | &lt;group id&gt; | off\n/trending vault on | off\n/trending channel &lt;id&gt; (0 = log chat)\n"
                              "/trending set &lt;interval|songs|requests|timeout|retries|tolerance&gt; &lt;number&gt;")
 
 
