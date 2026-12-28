@@ -176,6 +176,8 @@ async def main():
     asyncio.get_event_loop().create_task(audio_provider.purge_loop(player.sources_in_use))
     asyncio.get_event_loop().create_task(helpers.watchdog())
     vault_filler.start()
+    from services import ytm_trending as _ytm_trending
+    await _ytm_trending.load_settings()
     from services import vault as _vault
     asyncio.get_event_loop().create_task(_vault.sync_loop())
     asyncio.get_event_loop().create_task(_dj_housekeeping())
