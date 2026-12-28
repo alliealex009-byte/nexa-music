@@ -74,11 +74,12 @@ class FakeColl:
             doc = dict(q)
             self.docs.append(doc)
         if doc is None:
-            return
+            return types.SimpleNamespace(modified_count=0)
         for k, v in (upd.get("$set") or {}).items():
             doc[k] = v
         for k, v in (upd.get("$inc") or {}).items():
             doc[k] = doc.get(k, 0) + v
+        return types.SimpleNamespace(modified_count=1)
 
     async def count_documents(self, q):
         return len([d for d in self.docs if _match(d, q)])
@@ -316,6 +317,77 @@ def test_missing_explore_is_an_error_not_a_substitute():
 def test_message_format_escapes_html():
     m = yt.format_message(dict(rec(1, "A <b> & B"), collected_at=None))
     assert "A &lt;b&gt; &amp; B" in m and "Video ID" in m and "YouTube Music Trending" in m
+
+
+class _Q:
+    """A pretend queue for the radio: play() puts the song in 'upcoming' like the real player would."""
+
+    def __init__(self, result="queued"):
+        self.items, self.result, self.played = [], result, []
+
+    def upcoming(self, chat_id):
+        return list(self.items)
+
+    async def play(self, chat_id, track):
+        self.played.append(track)
+        if self.result != "error":
+            self.items.append(track)
+        return self.result, 1
+
+    async def ensure(self, chat_id):
+        return None
+
+
+def test_radio_queues_new_songs_once_each_and_keeps_two_ahead():
+    fresh()
+    st = new_store()
+    for i in range(5):
+        run(st.claim(rec(i)))
+    q = _Q()
+    out = [run(yt.radio_tick(st, 123, q.play, q.upcoming, q.ensure)) for _ in range(4)]
+    assert len(q.played) == 2 and out[2] == "enough queued"  # two ahead, then it waits
+    ids = [t.url[-11:] for t in q.played]
+    assert len(set(ids)) == 2
+    q.items.clear()  # the player consumed them
+    run(yt.radio_tick(st, 123, q.play, q.upcoming, q.ensure))
+    assert len({t.url for t in q.played}) == 3  # never the same song twice while new ones wait
+    t = q.played[0]
+    assert t.ytdlp_only and t.requested_name == "Trending" and t.source == "youtube" and t.requested_by == 0
+
+
+def test_radio_replays_when_nothing_new():
+    fresh()
+    st = new_store()
+    run(st.claim(rec(1)))
+    q = _Q()
+    run(yt.radio_tick(st, 123, q.play, q.upcoming, q.ensure))
+    q.items.clear()
+    r = run(yt.radio_tick(st, 123, q.play, q.upcoming, q.ensure))
+    assert r.startswith("queued") and len(q.played) == 2  # the one song again (it is in the vault now)
+
+
+def test_radio_nothing_collected_and_failures():
+    fresh()
+    st = new_store()
+    q = _Q()
+    assert run(yt.radio_tick(st, 1, q.play, q.upcoming, q.ensure)) == "nothing collected yet"
+    run(st.claim(rec(1)))
+    bad = _Q("error")
+    assert run(yt.radio_tick(st, 1, bad.play, bad.upcoming, bad.ensure)) == "error"
+    assert st.coll.docs[0]["radio_queued_at"] is not None  # a dead song is not retried forever
+
+    async def no_helper(chat_id):
+        return "no assistant"
+
+    assert run(yt.radio_tick(st, 1, q.play, q.upcoming, no_helper)) == "assistant not in the group"
+
+
+def test_radio_track_uses_ytdlp_only_flag():
+    from services import audio_provider
+    import config
+    config.SAAVN_FIRST = True
+    t = yt.radio_track(rec(1))
+    assert run(audio_provider._saavn_first(t)) is None  # JioSaavn is never asked for the radio's songs
 
 
 if __name__ == "__main__":
