@@ -46,7 +46,7 @@ async def coll():
     if _coll is None:
         from services import mongo_backup
 
-        c = mongo_backup._client()[config.MONGO_DB][COLLECTION]
+        c = mongo_backup.runtime_client()[config.MONGO_DB][COLLECTION]
         await c.create_index("status")
         _coll = c
     return _coll

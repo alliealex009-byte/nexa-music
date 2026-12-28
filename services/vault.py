@@ -443,7 +443,7 @@ async def _claim(name: str) -> bool:
     try:
         from services import mongo_backup
 
-        col = mongo_backup._client()[config.MONGO_DB]["vault_locks"]
+        col = mongo_backup.runtime_client()[config.MONGO_DB]["vault_locks"]
         try:
             await col.insert_one({"_id": name, "t": time.time(), "bot": BOT_ID})
             return True
@@ -462,7 +462,7 @@ async def _release(name: str):
     try:
         from services import mongo_backup
 
-        await mongo_backup._client()[config.MONGO_DB]["vault_locks"].delete_one({"_id": name})
+        await mongo_backup.runtime_client()[config.MONGO_DB]["vault_locks"].delete_one({"_id": name})
     except Exception:  # noqa: BLE001
         pass
 

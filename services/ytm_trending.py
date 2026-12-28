@@ -205,7 +205,7 @@ class Store:
         left for the main bot."""
         docs = await self.coll.find({"vault_status": None}).sort("collected_at", 1).limit(6).to_list(6)
         if not docs and role == "main":
-            docs = await self.coll.find({"vault_status": "long"}).sort("collected_at", 1).limit(6).to_list(6)
+            docs = await self.coll.find({"vault_status": "main_only"}).sort("collected_at", 1).limit(6).to_list(6)
         return docs
 
     async def claim_for_vault(self, rec: dict) -> bool:
@@ -263,7 +263,7 @@ async def store() -> Store:
         from pymongo.errors import DuplicateKeyError
         from services import mongo_backup
 
-        db = mongo_backup._client()[config.MONGO_DB]
+        db = mongo_backup.runtime_client()[config.MONGO_DB]
         s = Store(db[COLLECTION], db[META], DuplicateKeyError)
         await s.ensure_indexes()
         _store = s
@@ -551,7 +551,7 @@ async def vault_tick(st: Store, is_stored=None, get_src=None, store_fn=None, max
         return "idle"
     track, key = radio_track(rec), "yt:" + rec["video_id"]
     if max_seconds and track.duration and track.duration > max_seconds:
-        await st.mark_vault(rec["video_id"], "long" if role == "worker" else "skipped")  # the main bot has a higher limit
+        await st.mark_vault(rec["video_id"], "main_only" if role == "worker" else "skipped")  # the main bot has a higher limit
         return "skipped (too long)" if role == "main" else "too long for the worker (left for the main bot)"
     if await is_stored(key, track):
         await st.mark_vault(rec["video_id"], "stored")
@@ -567,6 +567,10 @@ async def vault_tick(st: Store, is_stored=None, get_src=None, store_fn=None, max
         await st.mark_vault(rec["video_id"], "stored")
         status["vault_saved"] += 1
         return f"stored: {rec['title'][:40]}"
+    if not src and role == "worker" and rec.get("vault_status") != "main_only":
+        # YouTube asked this machine to sign in (no cookies here): the main bot has the cookies, so it takes the song. No try is used up.
+        await st.mark_vault(rec["video_id"], "main_only")
+        return "blocked here (left for the main bot)"
     if await st.vault_try(rec["video_id"]) >= 3:  # three real tries: give up on this one, the next song goes on
         await st.mark_vault(rec["video_id"], "failed")
     else:
@@ -589,7 +593,7 @@ async def _vault_loop():
                     r = await vault_tick(st)
                     if r != "idle":
                         log.info("trending -> vault: %s", r)
-                        pause = 12 if r.startswith(("stored", "already", "skipped")) else 45
+                        pause = 12 if r.startswith(("stored", "already", "skipped", "blocked", "too long")) else 45
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001

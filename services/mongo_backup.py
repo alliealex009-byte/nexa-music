@@ -27,10 +27,71 @@ def enabled() -> bool:
     return bool(config.MONGO_URL)
 
 
-def _client():
-    from pymongo import AsyncMongoClient
+# ONE MongoDB client for the whole process. Every module (vault index, locks, queue, trending, backups) uses it, so the number
+# of connections this process holds is fixed (<= MONGO_MAX_POOL + a few monitoring links), however many songs or users there are.
+_runtime_client = None
+_stats = {"created": 0, "closed": 0, "errors": 0, "last_error": "", "last_ping_ms": None, "last_ping_ok": None}
 
-    return AsyncMongoClient(config.MONGO_URL, serverSelectionTimeoutMS=8000, connectTimeoutMS=8000)
+
+def runtime_client():
+    global _runtime_client
+    if _runtime_client is None:
+        from pymongo import AsyncMongoClient
+
+        _runtime_client = AsyncMongoClient(
+            config.MONGO_URL,
+            serverSelectionTimeoutMS=8000,
+            connectTimeoutMS=8000,
+            maxPoolSize=max(2, int(config.MONGO_MAX_POOL)),
+            minPoolSize=0,
+            maxConnecting=2,
+            maxIdleTimeMS=60000,  # idle connections are given back after a minute
+            appName="nexa-worker" if config.WORKER_MODE else "nexa-main",
+        )
+        _stats["created"] += 1
+    return _runtime_client
+
+
+async def close_runtime_client():
+    global _runtime_client
+    client, _runtime_client = _runtime_client, None
+    if client is not None:
+        try:
+            await client.close()
+        finally:
+            _stats["closed"] += 1
+
+
+def _client():
+    """Kept for the modules that already call it: it is the shared client (never a new one; never close it yourself)."""
+    return runtime_client()
+
+
+def note_error(e: Exception):
+    _stats["errors"] += 1
+    _stats["last_error"] = f"{type(e).__name__}: {str(e)[:80]}"
+
+
+async def diagnostics() -> dict:
+    """Safe to show: no address, user name or password. Pings MongoDB and measures one real read."""
+    out = {"configured": bool(config.MONGO_URL), "role": "worker" if config.WORKER_MODE else "main", "max_pool": int(config.MONGO_MAX_POOL),
+           "min_pool": 0, "max_connecting": 2, "clients_created": _stats["created"], "clients_closed": _stats["closed"],
+           "client_open": _runtime_client is not None, "errors": _stats["errors"], "last_error": _stats["last_error"]}
+    if not config.MONGO_URL:
+        return out
+    t0 = time.perf_counter()
+    try:
+        await asyncio.wait_for(runtime_client().admin.command("ping"), 10)
+        out["ping_ms"] = round((time.perf_counter() - t0) * 1000)
+        t1 = time.perf_counter()
+        await asyncio.wait_for(runtime_client()[config.MONGO_DB][COLLECTION].find_one({"_id": "meta"}), 10)
+        out["read_ms"] = round((time.perf_counter() - t1) * 1000)
+        out["ping_ok"] = True
+    except Exception as e:  # noqa: BLE001
+        note_error(e)
+        out.update(ping_ok=False, error=f"{type(e).__name__}: {str(e)[:80]}")
+    _stats["last_ping_ok"] = out.get("ping_ok")
+    return out
 
 
 def _dump() -> bytes:
@@ -60,7 +121,7 @@ async def backup_now(force: bool = False) -> str:
         return "MongoDB is not configured (set MONGO_URL in .env)."
     if not os.path.exists(config.DB_PATH):
         return "No local database yet."
-    client = _client()
+    client = runtime_client()
     try:
         blob = await asyncio.to_thread(_dump)
         digest = hashlib.sha256(blob).hexdigest()
@@ -83,7 +144,7 @@ async def backup_now(force: bool = False) -> str:
         log.warning("backup failed: %s", e)
         return f"Backup failed ({type(e).__name__}). Check MONGO_URL and Atlas Network Access (allow this server's IP)."
     finally:
-        await client.close()
+        pass  # the shared client stays open (it is closed once, at shutdown)
 
 
 async def restore_if_missing() -> str | None:
@@ -92,7 +153,7 @@ async def restore_if_missing() -> str | None:
         return None
     if os.path.exists(config.DB_PATH) and os.path.getsize(config.DB_PATH) > 0:
         return None
-    client = _client()
+    client = runtime_client()
     try:
         col = client[config.MONGO_DB][COLLECTION]
         meta = await col.find_one({"_id": "meta"})
@@ -113,7 +174,7 @@ async def restore_if_missing() -> str | None:
         log.warning("restore failed: %s", e)
         return f"Couldn't restore from MongoDB ({type(e).__name__}); starting empty."
     finally:
-        await client.close()
+        pass  # the shared client stays open (it is closed once, at shutdown)
 
 
 def describe() -> str:
