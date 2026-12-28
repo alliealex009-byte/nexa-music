@@ -390,6 +390,46 @@ def test_radio_track_uses_ytdlp_only_flag():
     assert run(audio_provider._saavn_first(t)) is None  # JioSaavn is never asked for the radio's songs
 
 
+def test_vault_tick_stores_checks_and_gives_up():
+    fresh()
+    st = new_store()
+    for i in range(3):
+        run(st.claim(rec(i)))
+    done = set()
+    calls = {"src": 0}
+
+    async def is_stored(key, track):
+        return key in done
+
+    async def get_src(track):
+        calls["src"] += 1
+        assert track.ytdlp_only  # yt-dlp only, never JioSaavn
+        return "/tmp/x.mp3" if "vid00000001" not in track.url else None  # the second song cannot be downloaded
+
+    async def store_fn(key, track, src):
+        done.add(key)
+
+    r = [run(yt.vault_tick(st, is_stored, get_src, store_fn, 900)) for _ in range(1)]
+    assert r[0].startswith("stored") and st.coll.docs[0]["vault_status"] == "stored" and len(done) == 1
+    done.add("yt:" + st.coll.docs[2]["video_id"])  # the third is in the vault already (played before)
+    out = [run(yt.vault_tick(st, is_stored, get_src, store_fn, 900)) for _ in range(5)]
+    assert st.coll.docs[2]["vault_status"] == "stored"
+    assert st.coll.docs[1]["vault_status"] == "failed" and out.count("failed") == 3  # three real tries, then it moves on
+    assert run(yt.vault_tick(st, is_stored, get_src, store_fn, 900)) == "idle"
+
+
+def test_vault_tick_skips_long_songs():
+    fresh()
+    st = new_store()
+    run(st.claim(rec(1, secs=5000)))
+
+    async def boom(*a):
+        raise AssertionError("must not download")
+
+    r = run(yt.vault_tick(st, boom, boom, boom, 900))
+    assert r.startswith("skipped") and st.coll.docs[0]["vault_status"] == "skipped"
+
+
 if __name__ == "__main__":
     n = 0
     for name, fn in sorted(globals().items()):
