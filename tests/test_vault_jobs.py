@@ -95,6 +95,22 @@ def test_two_machines_never_take_the_same_song():
     assert asyncio.run(st.claim_for_vault(rec)) is False
 
 
+def test_same_song_is_stored_once_when_two_tasks_race():
+    from services import vault
+    stored, calls = set(), []
+    async def fake_already(key, track): return track.title in stored
+    async def fake_inner(key, track, src, nice=False):
+        calls.append(key); await asyncio.sleep(0.05); stored.add(track.title); return {"key": key}
+    async def fake_get(k): return None
+    vault.already_stored, vault._store_inner, vault.db.get = fake_already, fake_inner, fake_get
+    vault.config.MONGO_URL = ""
+    async def go():
+        tr = lambda: Track(title="Kala Chashma - Badshah", url="x", duration=187, source="saavn")
+        await asyncio.gather(vault.store("sv:aaa", tr(), "f"), vault.store("sv:bbb", tr(), "f"), vault.store("yt:ccc", tr(), "f"))
+    asyncio.run(go())
+    assert len(calls) == 1, calls
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"): f(); print("ok", n)
