@@ -82,6 +82,10 @@ async def main():
     except Exception as e:  # noqa: BLE001
         log.error("worker bot token not accepted: %s", e)
         sys.exit(2)
+    from services import vault_jobs
+
+    vault_jobs.start()  # playlist songs the main bot queued (always on: these are songs people asked for)
+    log.info("vault jobs: taking playlist songs queued by the main bot")
     if config.VAULT_FILL:
         vault_filler.start()
         asyncio.ensure_future(_report())
