@@ -386,6 +386,21 @@ async def searchmode_cmd(client, message):
     await message.reply_text(f"🔎 Search mode: {now}\n/searchmode like | smart")
 
 
+@Client.on_message(filters.command(["queuesize"]))
+async def queuesize_cmd(client, message):
+    """Owner only: /queuesize <songs in a group's queue> [<songs taken from a playlist link>]  e.g. /queuesize 100 100 (max 500)."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    a = message.command[1:3]
+    if a and all(x.isdigit() for x in a):
+        config.MAX_QUEUE = max(1, min(500, int(a[0])))
+        config.MAX_PLAYLIST_IMPORT = max(1, min(500, int(a[1]) if len(a) > 1 else config.MAX_QUEUE))
+        await cred.set_kv("max_queue", str(config.MAX_QUEUE))
+        await cred.set_kv("max_import", str(config.MAX_PLAYLIST_IMPORT))
+    await message.reply_text(f"📋 Queue: {config.MAX_QUEUE} songs per group · a playlist link adds up to {config.MAX_PLAYLIST_IMPORT}\n"
+                             "/queuesize <queue> <playlist>   e.g. /queuesize 100 100   (the vault always gets the whole playlist)")
+
+
 @Client.on_message(filters.command(["forget"]))
 async def forget_cmd(client, message):
     """Owner only: /forget <the words you typed> - the bot searches that request fresh next time (a wrong remembered pick)."""
@@ -441,6 +456,16 @@ async def trending_cmd(client, message):
         attr = yt.KV_KEYS[a[1]]
         setattr(yt.Settings, attr, type(getattr(yt.Settings, attr))(float(a[2])))
         return await message.reply_text(f"✅ {a[1]} = {a[2]}")
+    if sub == "sweep":
+        if a[1:2] == ["reset"]:
+            yt.sweep.update(pos=0, fetched=False, buf=[])
+            await cred.set_kv("ytm_sweep_pos", "0")
+            return await message.reply_text("🔄 History sweep starts again from the newest year.")
+        if a[1:2] in (["on"], ["off"]):
+            yt.sweep["on"] = a[1] == "on"
+            await cred.set_kv("ytm_sweep", "1" if a[1] == "on" else "0")
+            return await message.reply_text(f"📚 History sweep (2026 → 1990 + evergreen): {a[1].upper()}")
+        return await message.reply_text("/trending sweep on | off | reset")
     if sub == "vault" and len(a) > 1 and a[1] in ("on", "off"):
         yt.Settings.vault_save = a[1] == "on"
         await cred.set_kv("ytm_vault", "1" if a[1] == "on" else "0")
