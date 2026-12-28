@@ -328,7 +328,7 @@ _saavn_off_until = 0.0
 async def _saavn_first(track: Track) -> str | None:
     """Owner option: JioSaavn first (no YouTube bandwidth, no cookies). Pauses itself for 30 min after 5 misses in a row."""
     global _saavn_misses, _saavn_off_until
-    if not config.SAAVN_FIRST or track.video or time.time() < _saavn_off_until:
+    if not config.SAAVN_FIRST or track.video or track.ytdlp_only or time.time() < _saavn_off_until:
         return None
     f, answered = await _saavn_lookup(track)
     if f:

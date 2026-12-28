@@ -45,6 +45,7 @@ class Settings:
     timeout = 20.0
     retries = 3
     tolerance = 5
+    radio_chat = 0          # the ONE group where the collected songs are played 24/7 (set with /trending radio)
 
     @classmethod
     def load_env(cls):
@@ -155,7 +156,7 @@ class Store:
     async def claim(self, rec: dict) -> bool:
         """Atomic: insert, and treat a duplicate-key error as 'already collected'. True = this call collected it."""
         doc = dict(rec, source=SOURCE, collected_at=datetime.now(timezone.utc), published_at=None,
-                   publication_status="pending", title_norm=norm(rec["title"]), artist_norm=norm(rec["artist"]))
+                   publication_status="pending", radio_queued_at=None, title_norm=norm(rec["title"]), artist_norm=norm(rec["artist"]))
         try:
             await self.coll.insert_one(doc)
         except self.Duplicate:
@@ -177,6 +178,21 @@ class Store:
     async def mark(self, video_id: str, ok: bool):
         upd = {"publication_status": "published", "published_at": datetime.now(timezone.utc)} if ok else {"publication_status": "failed"}
         await self.coll.update_one({"video_id": video_id}, {"$set": upd})
+
+    async def next_for_radio(self, n: int = 1) -> list[dict]:
+        """Collected songs the radio has not played yet, oldest first."""
+        cur = self.coll.find({"radio_queued_at": None}).sort("collected_at", 1).limit(n)
+        return await cur.to_list(n)
+
+    async def claim_for_radio(self, video_id: str) -> bool:
+        res = await self.coll.update_one({"video_id": video_id, "radio_queued_at": None},
+                                         {"$set": {"radio_queued_at": datetime.now(timezone.utc)}})
+        return getattr(res, "modified_count", 1) == 1
+
+    async def replay_pool(self) -> list[dict]:
+        """Songs already played by the radio (their audio is in the vault by now): used when nothing new is waiting."""
+        docs = await self.coll.find({}).limit(300).to_list(300)
+        return [d for d in docs if d.get("radio_queued_at")]
 
     async def inc(self, **counts):
         await self.meta.update_one({"_id": "stats"}, {"$inc": counts}, upsert=True)
@@ -325,8 +341,9 @@ def _flood_wait(err: str) -> int:
 
 
 # ---------------------------------------------------------------- one cycle + the worker
-status = {"running": False, "requests": 0, "cycles": 0, "last_error": "", "last_cycle": 0.0, "now": ""}
+status = {"radio_chat": 0, "radio_last": "", "radio_error": "", "radio_played": 0, "running": False, "requests": 0, "cycles": 0, "last_error": "", "last_cycle": 0.0, "now": ""}
 _task: asyncio.Task | None = None
+_radio_task: asyncio.Task | None = None
 _lock = asyncio.Lock()
 
 
@@ -372,6 +389,74 @@ async def run_cycle(st: Store | None = None, fetch=None, send=None) -> dict:
     return result
 
 
+# ---------------------------------------------------------------- the radio: plays the collected songs in ONE group
+RADIO_NAME = "Trending"
+RADIO_AHEAD = 2  # songs of ours waiting in the queue; more are added as they play
+
+
+def radio_track(rec: dict):
+    from services.models import Track
+
+    t = Track(title=(f"{rec['artist']} - {rec['title']}" if rec.get("artist") else rec["title"]),
+              url=f"https://www.youtube.com/watch?v={rec['video_id']}", duration=int(rec.get("duration_seconds") or 0),
+              thumbnail=rec.get("thumbnail") or "", requested_by=0, requested_name=RADIO_NAME, source="youtube")
+    t.ytdlp_only = True  # every song of the radio is downloaded from YouTube with yt-dlp, never from JioSaavn
+    return t
+
+
+async def radio_tick(st: Store, chat_id: int, play=None, upcoming=None, ensure=None) -> str:
+    """Keep ~RADIO_AHEAD of our songs queued in the radio group. Returns what it did (for tests and the log)."""
+    if not (play and upcoming and ensure):  # the real player; tests pass their own
+        from services import player, queue_manager
+
+        play = play or player.play_or_queue
+        upcoming = upcoming or queue_manager.upcoming
+        ensure = ensure or player.ensure_assistant
+    ours = [t for t in upcoming(chat_id) if getattr(t, "requested_name", "") == RADIO_NAME]
+    if len(ours) >= RADIO_AHEAD or len(upcoming(chat_id)) >= RADIO_AHEAD + 2:
+        return "enough queued"
+    err = await ensure(chat_id)
+    if err:
+        status["radio_error"] = str(err)[:120]
+        return "assistant not in the group"
+    cands = await st.next_for_radio(1)
+    replay = False
+    if not cands:
+        pool = await st.replay_pool()
+        if not pool:
+            return "nothing collected yet"
+        cands, replay = [random.choice(pool)], True
+    rec = cands[0]
+    if not replay and not await st.claim_for_radio(rec["video_id"]):
+        return "taken by another worker"
+    res, _pos = await play(chat_id, radio_track(rec))
+    if res == "error":
+        status["radio_error"] = f"could not start: {rec['title'][:40]}"
+        return "error"
+    status["radio_last"], status["radio_played"] = rec["title"][:60], status["radio_played"] + 1
+    status["radio_error"] = ""
+    return f"{res}: {rec['title'][:40]}"
+
+
+async def _radio_loop():
+    try:
+        while True:
+            chat = Settings.radio_chat
+            if chat:
+                try:
+                    r = await radio_tick(await store(), chat)
+                    if not r.startswith(("enough", "nothing")):
+                        log.info("trending radio in %s: %s", chat, r)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    status["radio_error"] = f"{type(e).__name__}: {str(e)[:100]}"
+                    log.warning("trending radio: %s", status["radio_error"])
+            await asyncio.sleep(25)
+    except asyncio.CancelledError:
+        pass
+
+
 async def _loop():
     status["running"] = True
     log.info("trending collector started (every %ss, %s songs per cycle)", Settings.interval, Settings.songs_per_cycle)
@@ -396,23 +481,27 @@ async def _loop():
 
 def start() -> bool:
     """False when already running (never two workers)."""
-    global _task
+    global _task, _radio_task
     if _task and not _task.done():
         return False
     _task = asyncio.ensure_future(_loop())
+    if not _radio_task or _radio_task.done():
+        _radio_task = asyncio.ensure_future(_radio_loop())
     return True
 
 
 async def stop() -> bool:
-    global _task
+    global _task, _radio_task
     if not _task or _task.done():
         return False
-    _task.cancel()
-    try:
-        await _task
-    except (asyncio.CancelledError, Exception):  # noqa: BLE001
-        pass
-    _task = None
+    for t in (_task, _radio_task):
+        if t and not t.done():
+            t.cancel()
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+    _task = _radio_task = None
     return True
 
 
@@ -424,6 +513,8 @@ async def load_settings():
         raw = await cred.get_kv(f"ytm_{name}", "")
         if raw:
             setattr(Settings, attr, type(getattr(Settings, attr))(float(raw)) if isinstance(getattr(Settings, attr), (int, float)) else raw)
+    rc = await cred.get_kv("ytm_radio_chat", "")
+    Settings.radio_chat = int(rc) if rc.lstrip("-").isdigit() else 0
     ch = await cred.get_kv("ytm_channel", "")
     if ch.lstrip("-").isdigit() and int(ch):
         Settings.channel_id = int(ch)
@@ -449,4 +540,6 @@ async def describe() -> str:
             f"Failed Publications: {t['failed_publications']}\nLast successful collection: {last}\n"
             f"Last API error: {t['last_error'] or s['last_error'] or '—'}\n\n"
             f"Every {Settings.interval}s · {Settings.songs_per_cycle} songs per cycle · max {Settings.max_requests} requests · "
-            f"duration tolerance {Settings.tolerance}s · channel {target_chat()}")
+            f"duration tolerance {Settings.tolerance}s · channel {target_chat()}\n\n"
+            f"RADIO (plays them 24/7): " + (f"group {Settings.radio_chat} · played {s['radio_played']} · last: {s['radio_last'] or '—'}"
+                                          + (f" · ⚠️ {s['radio_error']}" if s["radio_error"] else "") if Settings.radio_chat else "off — /trending radio <group id>"))

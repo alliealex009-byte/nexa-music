@@ -23,6 +23,7 @@ class Track:
     plays: int = 0  # JioSaavn play count when the source gives it
     cover_src: str = ""  # where the card's picture came from (log channel)
     pinned: bool = False  # the song catalogs named this exact upload: ranking must not move it down
+    ytdlp_only: bool = False  # the trending radio: always YouTube through yt-dlp (never JioSaavn)
 
     @staticmethod
     def source_for(url: str) -> str:
