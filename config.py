@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "7.10"
+VERSION = "7.11"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -154,6 +154,7 @@ VIDEO_MAX_HEIGHT = _int("VIDEO_MAX_HEIGHT", 480)  # keep video light on the VPS
 
 AUDIO_QUALITY = _str("AUDIO_QUALITY") or "HIGH"  # STUDIO | HIGH | MEDIUM | LOW (lower = less CPU/bandwidth)
 MAX_QUEUE = _int("MAX_QUEUE", 50)
+MONGO_MAX_POOL = _int("MONGO_MAX_POOL", 10)  # connections one process may open to MongoDB (the worker sets 5)
 VC_MUTE_PAUSE = _bool("VC_MUTE_PAUSE", False)  # pause when an admin mutes the assistant (off: it misfired)
 MAX_TRACK_MINUTES = _int("MAX_TRACK_MINUTES", 72)  # longest song/video anyone but the owner can play (1.2 h)
 START_SKIP_MS = _int("START_SKIP_MS", 0)  # trim this much from the start of every track (default 0 = off)

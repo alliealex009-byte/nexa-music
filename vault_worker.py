@@ -64,6 +64,7 @@ async def main():
 
     await init_db()
     config.WORKER_MODE = True
+    config.MONGO_MAX_POOL = max(2, min(int(os.getenv("MONGO_MAX_POOL", "5")), 10))  # a worker needs few connections (Atlas M0 allows 500 in total)
     config.VAULT_ENABLED = True
     config.VAULT_FILL = os.getenv("VAULT_FILL", "0").lower() in ("1", "true", "yes")  # off unless asked: songs people request are stored by the main bot
     config.VAULT_SEARCH = False
@@ -98,11 +99,30 @@ async def main():
     else:
         log.info("background filling is OFF (set VAULT_FILL=1 in .env.worker to start it); the worker is idle")
     started = time.time()
-    while True:  # keep the process alive; the filler tasks do the work
-        await asyncio.sleep(300)
-        s = vault_filler.status
-        log.info("up %dh · stored %s (today %s) · there already %s · failed %s · waiting %s%s", (time.time() - started) // 3600,
-                 s["stored"], s["today"], s["skipped"], s["failed"], s["queued"], f" · {s['paused']}" if s["paused"] else "")
+    stop = asyncio.Event()
+    import signal
+
+    for sig in (signal.SIGTERM, signal.SIGINT):  # docker stop / Ctrl+C: leave cleanly, MongoDB connection included
+        try:
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+    try:
+        while not stop.is_set():  # keep the process alive; the background tasks do the work
+            try:
+                await asyncio.wait_for(stop.wait(), 300)
+            except asyncio.TimeoutError:
+                pass
+            if stop.is_set():
+                break
+            s = vault_filler.status
+            log.info("up %dh · stored %s (today %s) · there already %s · failed %s · waiting %s%s", (time.time() - started) // 3600,
+                     s["stored"], s["today"], s["skipped"], s["failed"], s["queued"], f" · {s['paused']}" if s["paused"] else "")
+    finally:
+        from services import mongo_backup
+
+        await mongo_backup.close_runtime_client()
+        log.info("worker stopped; MongoDB connection closed")
 
 
 if __name__ == "__main__":

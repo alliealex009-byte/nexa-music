@@ -205,6 +205,7 @@ async def main():
     await bot.stop()
     for h in player.helpers():
         await h.client.stop()
+    await mongo_backup.close_runtime_client()  # the one shared MongoDB client, closed cleanly
 
 
 async def _dj_housekeeping():
