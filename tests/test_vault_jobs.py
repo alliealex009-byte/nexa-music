@@ -54,6 +54,47 @@ def test_process_store_and_skip_and_fail():
         run(vj.process_one(c3, **_pipe(set(), fail=True)))
     assert c3.d["yt:ccccccccccc"]["status"] == "failed" and c3.d["yt:ccccccccccc"]["tries"] == 3
 
+def test_sweep_order_and_year_filter():
+    from services import ytm_trending as y
+    q = y.sweep_queries(2026)
+    assert q[0] == ("Bollywood Hindi top songs 2026", 2026, "playlist") and q[4][2] == "songs"
+    years = [x[1] for x in q if x[1]]
+    assert years == sorted(years, reverse=True) and years[0] == 2026 and years[-1] == 1990 and q[-1][1] is None
+    assert sum(1 for x in q if x[1] == 2026) == 4 + 4 * len(y.SWEEP_VARIANTS)
+    assert y._year_ok({"year": "2026"}, 2026) and not y._year_ok({"year": "2019"}, 2026) and y._year_ok({}, 2026)
+
+
+def test_sweep_fill_moves_on_when_known():
+    from services import ytm_trending as y
+    calls = []
+    async def fake(fn, text, **kw):
+        calls.append(text)
+        if kw.get("filter") == "playlists":
+            return []
+        return [{"videoId": "a" * 10 + str(len(calls) % 10), "title": "S", "year": "2026"}] if len(calls) < 3 else []
+    class St:
+        async def known_version(self, r): return False
+    y._ytm_call = fake
+    y.sweep.update(pos=4, fetched=False, buf=[], on=True)
+    y.status["requests"] = 0
+    asyncio.run(y._sweep_fill(St(), 20, 0))
+    assert calls == ["Bollywood Hindi superhit songs 2026"] or calls == ["Bollywood Hindi top songs 2026"] and len(y.sweep["buf"]) == 1
+
+
+def test_two_machines_never_take_the_same_song():
+    import types
+    from services import ytm_trending as y
+    class C:
+        def __init__(s): s.d = {"vault_status": None, "video_id": "x"}
+        async def update_one(s, q, u):
+            if s.d["vault_status"] != q["vault_status"]: return types.SimpleNamespace(modified_count=0)
+            s.d.update(u["$set"]); return types.SimpleNamespace(modified_count=1)
+    st = y.Store(C(), None, Exception)
+    rec = {"video_id": "x", "vault_status": None}
+    assert asyncio.run(st.claim_for_vault(rec)) is True
+    assert asyncio.run(st.claim_for_vault(rec)) is False
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"): f(); print("ok", n)
