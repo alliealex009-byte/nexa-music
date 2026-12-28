@@ -386,6 +386,24 @@ async def searchmode_cmd(client, message):
     await message.reply_text(f"🔎 Search mode: {now}\n/searchmode like | smart")
 
 
+@Client.on_message(filters.command(["mongostatus"]))
+async def mongostatus_cmd(client, message):
+    """Owner only: MongoDB health of THIS process (no address or password is ever shown)."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import mongo_backup
+
+    d = await mongo_backup.diagnostics()
+    if not d["configured"]:
+        return await message.reply_text("MongoDB is not configured (MONGO_URL).")
+    ok = "✅ answering" if d.get("ping_ok") else f"❌ {d.get('error', 'not answering')}"
+    await message.reply_text(
+        f"🍃 MongoDB ({d['role']} process)\n{ok}\nPing {d.get('ping_ms', '—')} ms · read {d.get('read_ms', '—')} ms\n"
+        f"Connections this process may open: up to {d['max_pool']} (min {d['min_pool']}, {d['max_connecting']} at a time)\n"
+        f"Clients created: {d['clients_created']} (should stay 1) · closed: {d['clients_closed']} · errors: {d['errors']}"
+        + (f"\nLast error: {d['last_error']}" if d["last_error"] else ""))
+
+
 @Client.on_message(filters.command(["queuesize"]))
 async def queuesize_cmd(client, message):
     """Owner only: /queuesize <songs in a group's queue> [<songs taken from a playlist link>]  e.g. /queuesize 100 100 (max 500)."""
