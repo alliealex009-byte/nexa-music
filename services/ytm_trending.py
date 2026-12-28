@@ -200,9 +200,30 @@ class Store:
         docs = await self.coll.find({}).limit(300).to_list(300)
         return [d for d in docs if d.get("radio_queued_at")]
 
-    async def next_for_vault(self) -> list[dict]:
-        """Collected songs not yet saved into the song vault, oldest first."""
-        return await self.coll.find({"vault_status": None}).sort("collected_at", 1).limit(1).to_list(1)
+    async def next_for_vault(self, role: str = "main") -> list[dict]:
+        """Collected songs not yet saved into the song vault, oldest first. Songs too long for the worker (marked "long") are
+        left for the main bot."""
+        docs = await self.coll.find({"vault_status": None}).sort("collected_at", 1).limit(6).to_list(6)
+        if not docs and role == "main":
+            docs = await self.coll.find({"vault_status": "long"}).sort("collected_at", 1).limit(6).to_list(6)
+        return docs
+
+    async def claim_for_vault(self, rec: dict) -> bool:
+        """Atomic: only ONE machine (main bot or worker) gets a song. A claim older than 30 minutes (crashed machine) is free again."""
+        res = await self.coll.update_one({"video_id": rec["video_id"], "vault_status": rec.get("vault_status")},
+                                         {"$set": {"vault_status": "working", "vault_claimed": time.time()}})
+        return getattr(res, "modified_count", 1) == 1
+
+    async def release_stale_vault(self):
+        try:
+            await self.coll.update_many({"vault_status": "working", "vault_claimed": {"$lt": time.time() - 1800}},
+                                        {"$set": {"vault_status": None}})
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def get_vault_mode(self) -> str:
+        d = await self.meta.find_one({"_id": "stats"}) or {}
+        return d.get("vault_mode") or "both"
 
     async def mark_vault(self, video_id: str, status: str):
         await self.coll.update_one({"video_id": video_id}, {"$set": {"vault_status": status}})
@@ -519,14 +540,19 @@ async def vault_tick(st: Store, is_stored=None, get_src=None, store_fn=None, max
         async def store_fn(key, track, src):
             vault._storing.add(key)
             await vault._store_safe(key, track, src)
-    docs = await st.next_for_vault()
-    if not docs:
+    role = "worker" if config.WORKER_MODE else "main"
+    await st.release_stale_vault()
+    rec = None
+    for cand in await st.next_for_vault(role):
+        if await st.claim_for_vault(cand):  # the other machine may have taken it a moment ago: then try the next
+            rec = cand
+            break
+    if not rec:
         return "idle"
-    rec = docs[0]
     track, key = radio_track(rec), "yt:" + rec["video_id"]
     if max_seconds and track.duration and track.duration > max_seconds:
-        await st.mark_vault(rec["video_id"], "skipped")
-        return "skipped (too long)"
+        await st.mark_vault(rec["video_id"], "long" if role == "worker" else "skipped")  # the main bot has a higher limit
+        return "skipped (too long)" if role == "main" else "too long for the worker (left for the main bot)"
     if await is_stored(key, track):
         await st.mark_vault(rec["video_id"], "stored")
         return f"already in the vault: {rec['title'][:40]}"
@@ -543,6 +569,8 @@ async def vault_tick(st: Store, is_stored=None, get_src=None, store_fn=None, max
         return f"stored: {rec['title'][:40]}"
     if await st.vault_try(rec["video_id"]) >= 3:  # three real tries: give up on this one, the next song goes on
         await st.mark_vault(rec["video_id"], "failed")
+    else:
+        await st.mark_vault(rec["video_id"], None)  # free again for the next try (any machine)
     status["vault_error"] = status["vault_error"] or f"could not store {rec['title'][:40]}"
     return "failed"
 
@@ -551,9 +579,14 @@ async def _vault_loop():
     try:
         while True:
             pause = 30
-            if Settings.vault_save and Settings.enabled_vault_ready():
+            if Settings.enabled_vault_ready():
                 try:
-                    r = await vault_tick(await store())
+                    st = await store()
+                    mode = await st.get_vault_mode() if Settings.vault_save or config.WORKER_MODE else "off"
+                    if mode not in ("both", "worker" if config.WORKER_MODE else "main"):
+                        await asyncio.sleep(60)
+                        continue
+                    r = await vault_tick(st)
                     if r != "idle":
                         log.info("trending -> vault: %s", r)
                         pause = 12 if r.startswith(("stored", "already", "skipped")) else 45
@@ -660,6 +693,21 @@ async def _loop():
     finally:
         status["running"] = False
         log.info("trending collector stopped")
+
+
+_extra_savers: list = []
+
+
+def start_worker_saver(threads: int = 1):
+    """A worker VPS also saves collected songs into the vault, next to the main bot and the other workers (see /trending vault).
+    ``threads`` = how many songs it downloads at the same time. Every song is claimed by one machine only."""
+    global _vault_task
+    if not _vault_task or _vault_task.done():
+        _vault_task = asyncio.ensure_future(_vault_loop())
+    _extra_savers[:] = [t for t in _extra_savers if not t.done()]
+    while len(_extra_savers) < max(threads, 1) - 1:
+        _extra_savers.append(asyncio.ensure_future(_vault_loop()))
+    return _vault_task
 
 
 def start() -> bool:
