@@ -181,11 +181,10 @@ async def _ytmusic_search(query: str, limit: int) -> list[Track]:
 
 
 async def _web_search(query: str, limit: int) -> list[Track]:
-    """YouTube Music songs + the YouTube search page, asked together. The songs come first (official audio, famous
-    first), then the videos (they carry view counts and cover what is not a 'song': Bhojpuri videos, live, remixes)."""
+    """The YouTube search page + YouTube Music songs, asked together. The page's own order comes first, exactly what the other
+    bots take their first result from; the YouTube Music songs follow (official audio, a second opinion)."""
     ytm, web = await asyncio.gather(_ytmusic_search(query, limit), _scrape_search(query, limit))
-    seen = {t.url.rsplit("=", 1)[-1] for t in ytm}
-    return ytm + [t for t in web if t.url.rsplit("=", 1)[-1] not in seen]
+    return web + [t for t in ytm if t.url.rsplit("=", 1)[-1] not in {w.url.rsplit("=", 1)[-1] for w in web}]
 
 
 async def _scrape_search(query: str, limit: int) -> list[Track]:
@@ -534,9 +533,36 @@ def _asked(query: str):
     return is_altered(query), {m.group(0).lower() for m in VERSION_WORDS.finditer(query or "")}
 
 
+def _like_others(query: str, tracks: list[Track]) -> list[Track] | None:
+    """The way the other bots pick: YouTube's own first result, skipping only what is clearly wrong (a Short, a remix when none
+    was asked, tag spam, a title that shares nothing with what was typed). The rest keeps YouTube's order."""
+    from utils.versions import is_altered
+
+    ask, _ = _asked(query)
+    sims = [similarity(query, t.title or "") for t in tracks]
+    best = max(sims, default=0)
+    ref = max((t.duration for t, sm in zip(tracks, sims) if t.duration and t.duration <= 480 and sm >= best - 0.15), default=0)
+    for t in tracks:
+        title = t.title or ""
+        if t.pinned:
+            return None  # the catalog named the exact upload: the normal ordering keeps it first
+        if ref and t.duration and t.duration < 0.72 * ref:
+            continue  # a clip / cut-down version of a song whose full upload is in the results
+        if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in title.lower():
+            continue
+        if title.count("#") >= 4 or (is_altered(title) and not ask) or similarity(query, title) < 0.45:
+            continue
+        return [t] + [x for x in tracks if x is not t]
+    return None
+
+
 def rerank(query: str, tracks: list[Track]) -> list[Track]:
     """Best result for a typed request: not a Short, not hashtag spam, not a remix unless asked, official copies first.
     The search engine's own order still counts, so a good top result stays on top."""
+    if config.SEARCH_LIKE_OTHERS:
+        like = _like_others(query, tracks)
+        if like:
+            return like
     ask, words = _asked(query)
     top = max((t.views for t in tracks), default=0)
     sims = [similarity(query, t.title or "") for t in tracks]
