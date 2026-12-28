@@ -90,7 +90,7 @@ class MongoCatalog:
     def __init__(self, url: str, db: str = "nexa", collection: str = "tracks"):
         from pymongo import MongoClient  # imported here so the service runs without pymongo
 
-        self.col = MongoClient(url, serverSelectionTimeoutMS=3000)[db][collection]
+        self.col = MongoClient(url, serverSelectionTimeoutMS=3000, maxPoolSize=3, minPoolSize=0, maxIdleTimeMS=60000)[db][collection]
         self.col.create_index("search_text")
 
     def _upsert(self, hits):
