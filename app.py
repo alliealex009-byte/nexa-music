@@ -132,6 +132,7 @@ async def main():
     config.VAULT_FILL_WINDOW = (await _cred.get_kv("vf_window")) or config.VAULT_FILL_WINDOW
     from services import catalog as _catalog
     _catalog.ENABLED = (await _cred.get_kv("catalog_on")) != "0"
+    config.SEARCH_LIKE_OTHERS = (await _cred.get_kv("search_like")) != "0"
     from services import covers as _covers
     _covers.YOUTUBE_LAST_RESORT = (await _cred.get_kv("cover_yt")) != "0"
     config.VAULT_FILL_PACE = float((await _cred.get_kv("vf_pace")) or config.VAULT_FILL_PACE)

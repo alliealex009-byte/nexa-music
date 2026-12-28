@@ -54,7 +54,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "7.02"
+VERSION = "7.03"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -124,6 +124,7 @@ GAPLESS = os.getenv("GAPLESS", "1") != "0"  # start the next song a moment early
 # Song vault: songs are stored as tagged MP3 in a private channel and played from there next time (owner panel / /vault)
 VAULT_CHAT_ID = _int("VAULT_CHAT_ID", 0)
 VAULT_ENABLED = False  # switched on from the owner panel once a channel is set
+SEARCH_LIKE_OTHERS = True  # the song is YouTube's first acceptable result, like the other bots (/searchmode smart = our own ranking)
 VAULT_FILL = False  # background filler: owner switches it on with /vault fill on
 VAULT_FILL_WORKERS = 2
 VAULT_FILL_CAP = 1000  # songs per day
