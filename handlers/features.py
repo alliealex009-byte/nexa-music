@@ -466,10 +466,18 @@ async def trending_cmd(client, message):
             await cred.set_kv("ytm_sweep", "1" if a[1] == "on" else "0")
             return await message.reply_text(f"📚 History sweep (2026 → 1990 + evergreen): {a[1].upper()}")
         return await message.reply_text("/trending sweep on | off | reset")
-    if sub == "vault" and len(a) > 1 and a[1] in ("on", "off"):
-        yt.Settings.vault_save = a[1] == "on"
-        await cred.set_kv("ytm_vault", "1" if a[1] == "on" else "0")
-        return await message.reply_text(f"💾 Saving collected songs into the vault: {a[1].upper()}")
+    if sub == "vault":
+        word = a[1] if len(a) > 1 else ""
+        modes = {"on": "both", "both": "both", "main": "main", "worker": "worker", "off": "off"}
+        if word not in modes:
+            return await message.reply_text("/trending vault both | worker | main | off\nboth = the main bot AND the second VPS download songs "
+                                            "together (twice as fast); worker = only the second VPS (lightest for this server); main = only this bot.")
+        yt.Settings.vault_save = modes[word] != "off"
+        await cred.set_kv("ytm_vault", "1" if yt.Settings.vault_save else "0")
+        if not config.MONGO_URL:
+            return await message.reply_text("❌ MongoDB is not configured.")
+        await (await yt.store()).set_meta(vault_mode=modes[word])
+        return await message.reply_text(f"💾 Saving collected songs into the vault: {modes[word].upper()}")
     if sub == "radio":
         arg = a[1] if len(a) > 1 else ""
         if arg == "here" and message.chat.type.name in ("GROUP", "SUPERGROUP"):
