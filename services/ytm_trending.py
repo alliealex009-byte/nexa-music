@@ -1,0 +1,452 @@
+"""YouTube Music trending collector.
+
+Asks YouTube Music (through the same ytmusicapi client the search uses) for its trending / top songs, picks songs at
+random that were never collected, stores their metadata in MongoDB (collection ``youtube_music_trending``, unique
+``video_id``) and posts a small dataset message for each new song to a Telegram channel. Nothing is downloaded.
+
+* Duplicates: the unique index is the only authority. A song is "claimed" by inserting its document; a duplicate-key
+  error means somebody (another worker, an earlier run) already has it. Nothing is kept in memory as the source of truth.
+* Publishing is tracked per song (publication_status pending / published / failed) so a failed post is retried on the
+  next cycle without collecting the song again.
+* Only YouTube Music's own sections are used (Explore -> Trending and Top songs). If the installed ytmusicapi has no such
+  call, the collector says so and does nothing. It never falls back to normal YouTube trending.
+"""
+import asyncio
+import html
+import logging
+import os
+import random
+import re
+import time
+from datetime import datetime, timezone
+
+import config
+
+log = logging.getLogger("ytm_trending")
+
+COLLECTION = "youtube_music_trending"
+META = "youtube_music_trending_meta"
+SOURCE = "YouTube Music Trending"
+_SECTIONS = ("trending", "top_songs")  # keys of ytmusicapi get_explore() that hold songs
+
+
+# ---------------------------------------------------------------- settings
+def _env(name: str, default: str) -> str:
+    return (os.getenv(name) or default).strip()
+
+
+class Settings:
+    """Defaults from .env (YTM_TRENDING_*); the owner changes them live with /trending set (kept in the database)."""
+    enabled = False
+    channel_id = 0          # 0 = the log chat the bot already posts to
+    interval = 300
+    songs_per_cycle = 10
+    max_requests = 20
+    timeout = 20.0
+    retries = 3
+    tolerance = 5
+
+    @classmethod
+    def load_env(cls):
+        cls.enabled = _env("YTM_TRENDING_ENABLED", "false").lower() in ("1", "true", "yes")
+        cid = _env("YTM_TRENDING_CHANNEL_ID", "")
+        cls.channel_id = int(cid) if cid.lstrip("-").isdigit() else 0
+        cls.interval = max(30, int(_env("YTM_TRENDING_INTERVAL", "300")))
+        cls.songs_per_cycle = max(1, int(_env("YTM_TRENDING_SONGS_PER_CYCLE", "10")))
+        cls.max_requests = max(1, int(_env("YTM_TRENDING_MAX_REQUESTS", "20")))
+        cls.timeout = float(_env("YTM_TRENDING_TIMEOUT", "20"))
+        cls.retries = max(0, int(_env("YTM_TRENDING_RETRIES", "3")))
+        cls.tolerance = int(_env("YTM_DURATION_TOLERANCE", "5"))
+
+
+Settings.load_env()
+KV_KEYS = {"interval": "interval", "songs": "songs_per_cycle", "requests": "max_requests", "timeout": "timeout",
+           "retries": "retries", "tolerance": "tolerance"}
+
+
+# ---------------------------------------------------------------- duration / identity matching
+def within_tolerance(a, b, tolerance: int | None = None) -> bool:
+    """abs(a - b) <= tolerance seconds (exactly the tolerance still passes). Unknown durations never pass."""
+    try:
+        if a is None or b is None:
+            return False
+        return abs(int(a) - int(b)) <= (Settings.tolerance if tolerance is None else tolerance)
+    except (TypeError, ValueError):
+        return False
+
+
+_NOISE = re.compile(r"\(.*?\)|\[.*?\]|official|video|audio|lyrics?|full song|hd|4k", re.I)
+
+
+def norm(text: str) -> str:
+    t = _NOISE.sub(" ", (text or "").lower())
+    return " ".join(re.findall(r"\w+", t, re.U))
+
+
+def same_song(a: dict, b: dict, tolerance: int | None = None) -> bool:
+    """Two entries are the same song when the video id is equal, or normalized title AND artist match AND the durations are
+    within the tolerance. Duration alone proves nothing."""
+    if a.get("video_id") and a.get("video_id") == b.get("video_id"):
+        return True
+    if not norm(a.get("title")) or norm(a.get("title")) != norm(b.get("title")):
+        return False
+    if norm(a.get("artist")) != norm(b.get("artist")):
+        return False
+    return within_tolerance(a.get("duration_seconds"), b.get("duration_seconds"), tolerance)
+
+
+# ---------------------------------------------------------------- parsing (only fields ytmusicapi really returns)
+def _secs(item: dict) -> int | None:
+    d = item.get("duration_seconds")
+    if isinstance(d, (int, float)) and d > 0:
+        return int(d)
+    txt = item.get("duration")
+    if isinstance(txt, str) and re.fullmatch(r"\d{1,2}(:\d{2}){1,2}", txt):
+        n = 0
+        for part in txt.split(":"):
+            n = n * 60 + int(part)
+        return n or None
+    return None
+
+
+def _clock(secs: int | None) -> str:
+    if not secs:
+        return ""
+    h, rem = divmod(int(secs), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def parse_item(item: dict) -> dict | None:
+    """ytmusicapi song item -> our record, or None when it is not a playable song (no video id)."""
+    if not isinstance(item, dict):
+        return None
+    vid = item.get("videoId")
+    if not isinstance(vid, str) or not re.fullmatch(r"[\w-]{11}", vid):
+        return None
+    title = (item.get("title") or "").strip()
+    if not title:
+        return None
+    artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if isinstance(a, dict) and a.get("name"))
+    album = item.get("album")
+    album = (album.get("name") if isinstance(album, dict) else album) or ""
+    secs = _secs(item)
+    thumbs = item.get("thumbnails") or []
+    return {
+        "video_id": vid, "title": title, "artist": artists, "album": album,
+        "duration": item.get("duration") if isinstance(item.get("duration"), str) else _clock(secs),
+        "duration_seconds": secs,
+        "thumbnail": (thumbs[-1].get("url") if thumbs and isinstance(thumbs[-1], dict) else "") or "",
+    }
+
+
+# ---------------------------------------------------------------- MongoDB
+class Store:
+    """The collection wrapper. ``coll`` / ``meta`` are pymongo (async) collections; tests pass fakes."""
+
+    def __init__(self, coll, meta, duplicate_error):
+        self.coll, self.meta, self.Duplicate = coll, meta, duplicate_error
+
+    async def ensure_indexes(self):
+        await self.coll.create_index("video_id", unique=True)
+        await self.coll.create_index("publication_status")
+        await self.coll.create_index("title_norm")
+
+    async def claim(self, rec: dict) -> bool:
+        """Atomic: insert, and treat a duplicate-key error as 'already collected'. True = this call collected it."""
+        doc = dict(rec, source=SOURCE, collected_at=datetime.now(timezone.utc), published_at=None,
+                   publication_status="pending", title_norm=norm(rec["title"]), artist_norm=norm(rec["artist"]))
+        try:
+            await self.coll.insert_one(doc)
+        except self.Duplicate:
+            return False
+        return True
+
+    async def known_version(self, rec: dict) -> bool:
+        """Same normalized title + artist already collected under another video id, with a duration within tolerance."""
+        cur = self.coll.find({"title_norm": norm(rec["title"]), "artist_norm": norm(rec["artist"])})
+        for old in await cur.to_list(20):
+            if same_song(old, rec):
+                return True
+        return False
+
+    async def to_publish(self, limit: int = 20) -> list[dict]:
+        cur = self.coll.find({"publication_status": {"$in": ["pending", "failed"]}}).sort("collected_at", 1).limit(limit)
+        return await cur.to_list(limit)
+
+    async def mark(self, video_id: str, ok: bool):
+        upd = {"publication_status": "published", "published_at": datetime.now(timezone.utc)} if ok else {"publication_status": "failed"}
+        await self.coll.update_one({"video_id": video_id}, {"$set": upd})
+
+    async def inc(self, **counts):
+        await self.meta.update_one({"_id": "stats"}, {"$inc": counts}, upsert=True)
+
+    async def set_meta(self, **values):
+        await self.meta.update_one({"_id": "stats"}, {"$set": values}, upsert=True)
+
+    async def stats(self) -> dict:
+        m = await self.meta.find_one({"_id": "stats"}) or {}
+        return {
+            "collected": await self.coll.count_documents({}),
+            "published": await self.coll.count_documents({"publication_status": "published"}),
+            "unpublished": await self.coll.count_documents({"publication_status": {"$in": ["pending", "failed"]}}),
+            **{k: m.get(k, 0) for k in ("api_requests", "discovered", "duplicates", "failed_publications")},
+            "last_success": m.get("last_success"), "last_error": m.get("last_error", ""),
+        }
+
+
+_store: Store | None = None
+
+
+async def store() -> Store:
+    """Real store on the bot's MongoDB (MONGO_URL, the same connection settings the backups use)."""
+    global _store
+    if _store is None:
+        from pymongo.errors import DuplicateKeyError
+        from services import mongo_backup
+
+        db = mongo_backup._client()[config.MONGO_DB]
+        s = Store(db[COLLECTION], db[META], DuplicateKeyError)
+        await s.ensure_indexes()
+        _store = s
+    return _store
+
+
+# ---------------------------------------------------------------- YouTube Music
+class ApiError(Exception):
+    pass
+
+
+async def _ytm_call(fn_name: str, *args, **kwargs):
+    """One call to ytmusicapi in a thread, with timeout and exponential backoff (+ jitter). Counts every request."""
+    from services import music_search
+
+    client = music_search.ytm_client()
+    fn = getattr(client, fn_name, None)
+    if fn is None:
+        raise ApiError(f"the installed ytmusicapi has no {fn_name}()")
+    last = None
+    for attempt in range(Settings.retries + 1):
+        status["requests"] += 1
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(lambda: fn(*args, **kwargs)), Settings.timeout)
+        except asyncio.TimeoutError as e:
+            last = e
+        except Exception as e:  # noqa: BLE001 (rate limit, network, changed response ...)
+            last = e
+        if attempt < Settings.retries:
+            await asyncio.sleep(min(2 ** attempt * 2, 60) * (0.8 + 0.4 * random.random()))
+    raise ApiError(f"{fn_name} failed: {type(last).__name__} {str(last)[:100]}")
+
+
+async def fetch_candidates(max_requests: int) -> list[dict]:
+    """Songs from YouTube Music's Explore -> Trending / Top songs. Shuffled. A playlist id found there is opened too (up to
+    100 songs, ytmusicapi pages through it). Stops after ``max_requests`` API calls."""
+    start = status["requests"]
+    explore = await _ytm_call("get_explore")
+    if not isinstance(explore, dict):
+        raise ApiError("get_explore() returned an unexpected answer")
+    found: dict[str, dict] = {}
+    sections = [explore.get(k) for k in _SECTIONS if isinstance(explore.get(k), dict)]
+    random.shuffle(sections)
+    for sec in sections:
+        for it in sec.get("items") or []:
+            rec = parse_item(it)
+            if rec:
+                found.setdefault(rec["video_id"], rec)
+    for sec in sections:
+        pid = sec.get("playlist")
+        if not pid or status["requests"] - start >= max_requests:
+            continue
+        try:
+            data = await _ytm_call("get_playlist", pid, limit=100)
+        except ApiError as e:
+            log.warning("trending playlist not read: %s", e)
+            continue
+        for it in (data or {}).get("tracks") or []:
+            rec = parse_item(it)
+            if rec:
+                found[rec["video_id"]] = {**found.get(rec["video_id"], {}), **{k: v for k, v in rec.items() if v}}
+    out = list(found.values())
+    random.shuffle(out)
+    return out
+
+
+# ---------------------------------------------------------------- publishing
+def format_message(rec: dict) -> str:
+    when = rec.get("collected_at") or datetime.now(timezone.utc)
+    when = when.strftime("%Y-%m-%d %H:%M UTC") if hasattr(when, "strftime") else str(when)
+    e = html.escape
+    return ("🎵 <b>NEXA MUSIC – TRENDING DATASET</b>\n\n"
+            f"🎧 Song: {e(rec['title'])}\n\n👤 Artist: {e(rec.get('artist') or '—')}\n\n💿 Album: {e(rec.get('album') or '—')}\n\n"
+            f"⏱ Duration: {e(rec.get('duration') or '—')}\n\n🆔 Video ID: <code>{e(rec['video_id'])}</code>\n\n"
+            f"📈 Source: {SOURCE}\n\n📅 Collected: {e(when)}")
+
+
+def target_chat() -> int:
+    from services import logchat
+
+    return Settings.channel_id or logchat.target()
+
+
+async def _send(text: str):
+    from services import botapi
+
+    await botapi.call("sendMessage", chat_id=target_chat(), text=text, parse_mode="HTML",
+                      link_preview_options={"is_disabled": True})
+
+
+async def publish_pending(st: Store, send=None, limit: int = 20) -> int:
+    """Post every collected-but-unpublished song (new ones and earlier failures). Never inserts or collects anything."""
+    send = send or _send
+    done = 0
+    for rec in await st.to_publish(limit):
+        try:
+            await send(format_message(rec))
+        except Exception as e:  # noqa: BLE001
+            wait = _flood_wait(str(e))
+            await st.mark(rec["video_id"], False)
+            await st.inc(failed_publications=1)
+            await st.set_meta(last_error=f"publish: {str(e)[:120]}")
+            status["last_error"] = f"publish: {str(e)[:120]}"
+            if wait:  # Telegram asked us to slow down: stop this round, the rest stays pending
+                await asyncio.sleep(min(wait, 60))
+                break
+            continue
+        await st.mark(rec["video_id"], True)
+        done += 1
+        await asyncio.sleep(1.2)  # gently: one message a bit more than a second
+    return done
+
+
+def _flood_wait(err: str) -> int:
+    m = re.search(r"retry[_ ]after[^\d]*(\d+)|flood[_ ]?wait[^\d]*(\d+)", err, re.I)
+    return int(next((g for g in m.groups() if g), 0)) if m else 0
+
+
+# ---------------------------------------------------------------- one cycle + the worker
+status = {"running": False, "requests": 0, "cycles": 0, "last_error": "", "last_cycle": 0.0, "now": ""}
+_task: asyncio.Task | None = None
+_lock = asyncio.Lock()
+
+
+async def run_cycle(st: Store | None = None, fetch=None, send=None) -> dict:
+    """One collection cycle. ``fetch`` / ``send`` are replaceable for tests."""
+    st = st or await store()
+    fetch = fetch or fetch_candidates
+    result = {"new": 0, "duplicates": 0, "published": 0, "error": ""}
+    async with _lock:  # a manual /trending collect never overlaps the loop
+        result["published"] += await publish_pending(st, send)  # retry earlier failures first
+        before = status["requests"]
+        try:
+            cands = await fetch(Settings.max_requests)
+        except ApiError as e:
+            result["error"] = str(e)
+            status["last_error"] = str(e)
+            await st.set_meta(last_error=str(e)[:200])
+            await st.inc(api_requests=status["requests"] - before)
+            return result
+        await st.inc(api_requests=status["requests"] - before, discovered=len(cands))
+        if not cands:
+            result["error"] = "YouTube Music returned no trending songs"
+            return result
+        for rec in cands:  # already shuffled
+            if result["new"] >= Settings.songs_per_cycle:
+                break
+            try:
+                if await st.known_version(rec) or not await st.claim(rec):
+                    result["duplicates"] += 1
+                    continue
+            except Exception as e:  # noqa: BLE001 (database trouble: stop the cycle, try again next time)
+                result["error"] = f"database: {type(e).__name__}"
+                break
+            result["new"] += 1
+            status["now"] = rec["title"][:60]
+        if result["duplicates"]:
+            await st.inc(duplicates=result["duplicates"])
+        result["published"] += await publish_pending(st, send)
+        if result["new"]:
+            await st.set_meta(last_success=datetime.now(timezone.utc))
+        status["cycles"] += 1
+        status["last_cycle"] = time.time()
+    return result
+
+
+async def _loop():
+    status["running"] = True
+    log.info("trending collector started (every %ss, %s songs per cycle)", Settings.interval, Settings.songs_per_cycle)
+    try:
+        while True:
+            try:
+                r = await run_cycle()
+                log.info("trending cycle: %s new, %s duplicates, %s published%s", r["new"], r["duplicates"], r["published"],
+                         f", error: {r['error']}" if r["error"] else "")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                status["last_error"] = f"{type(e).__name__}: {str(e)[:100]}"
+                log.warning("trending cycle failed: %s", status["last_error"])
+            await asyncio.sleep(Settings.interval * (0.9 + 0.2 * random.random()))
+    except asyncio.CancelledError:
+        pass
+    finally:
+        status["running"] = False
+        log.info("trending collector stopped")
+
+
+def start() -> bool:
+    """False when already running (never two workers)."""
+    global _task
+    if _task and not _task.done():
+        return False
+    _task = asyncio.ensure_future(_loop())
+    return True
+
+
+async def stop() -> bool:
+    global _task
+    if not _task or _task.done():
+        return False
+    _task.cancel()
+    try:
+        await _task
+    except (asyncio.CancelledError, Exception):  # noqa: BLE001
+        pass
+    _task = None
+    return True
+
+
+async def load_settings():
+    """Owner overrides from the database (kv), then auto-start when enabled."""
+    from database import credentials as cred
+
+    for name, attr in KV_KEYS.items():
+        raw = await cred.get_kv(f"ytm_{name}", "")
+        if raw:
+            setattr(Settings, attr, type(getattr(Settings, attr))(float(raw)) if isinstance(getattr(Settings, attr), (int, float)) else raw)
+    ch = await cred.get_kv("ytm_channel", "")
+    if ch.lstrip("-").isdigit() and int(ch):
+        Settings.channel_id = int(ch)
+    on = await cred.get_kv("ytm_on", "")
+    Settings.enabled = (on == "1") if on else Settings.enabled
+    if Settings.enabled and config.MONGO_URL:
+        start()
+
+
+async def describe() -> str:
+    s = status
+    head = f"YOUTUBE MUSIC COLLECTOR\n\nStatus: {'RUNNING' if s['running'] else 'STOPPED'}\n"
+    if not config.MONGO_URL:
+        return head + "\nMongoDB is not configured (set MONGO_URL in .env)."
+    try:
+        st = await asyncio.wait_for(store(), 15)
+        t = await asyncio.wait_for(st.stats(), 15)
+    except Exception as e:  # noqa: BLE001
+        return head + f"\nMongoDB not reachable: {type(e).__name__}"
+    last = t["last_success"].strftime("%Y-%m-%d %H:%M UTC") if hasattr(t["last_success"], "strftime") else "never"
+    return (head + f"\nAPI Requests: {t['api_requests']}\nSongs Discovered: {t['discovered']}\nUnique Songs Collected: {t['collected']}\n"
+            f"Duplicates Skipped: {t['duplicates']}\nPublished: {t['published']}\nWaiting to publish: {t['unpublished']}\n"
+            f"Failed Publications: {t['failed_publications']}\nLast successful collection: {last}\n"
+            f"Last API error: {t['last_error'] or s['last_error'] or '—'}\n\n"
+            f"Every {Settings.interval}s · {Settings.songs_per_cycle} songs per cycle · max {Settings.max_requests} requests · "
+            f"duration tolerance {Settings.tolerance}s · channel {target_chat()}")

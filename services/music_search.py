@@ -135,12 +135,17 @@ _ytm = None
 _ytm_warned = False
 
 
-def _ytm_sync(query: str, limit: int) -> list:
+def ytm_client():
+    """The one shared YouTube Music client (search here, trending in services/ytm_trending.py)."""
     global _ytm
     if _ytm is None:
         from ytmusicapi import YTMusic  # noqa: WPS433
         _ytm = YTMusic()
-    return _ytm.search(query, filter="songs", limit=limit) or []
+    return _ytm
+
+
+def _ytm_sync(query: str, limit: int) -> list:
+    return ytm_client().search(query, filter="songs", limit=limit) or []
 
 
 async def _ytmusic_search(query: str, limit: int) -> list[Track]:
