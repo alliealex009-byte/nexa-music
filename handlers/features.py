@@ -310,7 +310,43 @@ async def apicookies_cmd(client, message):
         lines.append(await ytapi.upload_cookies(text, slot) + f" (your youtube #{slot})")
     if not lines:
         lines = ["❌ No YouTube cookie accounts saved. See /cookies."]
-    await message.reply_text("\n".join(lines) + "\n\nThe API now uses a different account for each request. /apicookies copies all of them, /apicookies <slot> just one.")
+    await message.reply_text("\n".join(lines) + "\n\nThe API now uses a different account for each request. /apicookies copies all of them, /apicookies &lt;slot&gt; just one.")
+
+
+@Client.on_message(filters.command(["apinodes", "apinode"]) & filters.private)
+async def apinodes_cmd(client, message):
+    """Owner only. Extra servers running our YouTube API (each has its own IP address, so YouTube blocks them separately).
+    /apinodes · /apinodes add <name> <url> <key> [admin-token] · /apinodes remove <name> · /apinodes test"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    import json
+    from services import ytapi
+
+    a = message.command[1:]
+    if a[:1] == ["add"] and len(a) >= 4:
+        name, url, key = a[1], a[2], a[3]
+        admin = a[4] if len(a) > 4 else ""
+        if not url.startswith("http"):
+            return await message.reply_text("❌ The address must start with http:// or https://")
+        ytapi.EXTRA[:] = [e for e in ytapi.EXTRA if e.get("name") != name]
+        ytapi.EXTRA.append({"name": name, "url": url.rstrip("/"), "key": key, "admin": admin})
+        await cred.set_kv("ytapi_nodes", json.dumps(ytapi.EXTRA))
+        try:
+            await message.delete()  # it holds the key
+        except Exception:  # noqa: BLE001
+            pass
+        return await message.reply_text(f"✅ Node “{name}” saved (I deleted your message with the key).\n" + await ytapi.test())
+    if a[:1] == ["remove"] and len(a) >= 2:
+        before = len(ytapi.EXTRA)
+        ytapi.EXTRA[:] = [e for e in ytapi.EXTRA if e.get("name") != a[1]]
+        await cred.set_kv("ytapi_nodes", json.dumps(ytapi.EXTRA))
+        return await message.reply_text("🗑 Removed." if len(ytapi.EXTRA) < before else "❌ No node with that name.")
+    if a[:1] == ["test"]:
+        return await message.reply_text(await ytapi.test())
+    ns = ytapi.nodes()
+    lines = [f"• {n.name} — {n.url} · {'⏸ resting' if n.resting() else '✅ ready'} · {n.ok} good answers" for n in ns] or ["(none yet)"]
+    await message.reply_text("🌐 <b>YouTube API nodes</b> (asked in turn; a failing one is skipped)\n" + "\n".join(lines) +
+                             "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
 @Client.on_message(filters.command(["cover"]) & filters.private)
