@@ -84,8 +84,14 @@ async def main():
         sys.exit(2)
     from services import vault_jobs
 
-    vault_jobs.start()  # playlist songs the main bot queued (always on: these are songs people asked for)
-    log.info("vault jobs: taking playlist songs queued by the main bot")
+    threads = max(1, min(int(os.getenv("WORKER_THREADS", "1")), 4))  # songs downloaded at once on this machine
+    for _ in range(threads):
+        vault_jobs.start()  # playlist songs the main bot queued (always on: these are songs people asked for)
+    log.info("vault jobs: taking playlist songs queued by the main bot (%s at a time)", threads)
+    from services import ytm_trending
+
+    ytm_trending.start_worker_saver(threads)  # shares the collected trending/history songs with the main bot (one song = one machine)
+    log.info("trending songs: saving them into the vault together with the main bot")
     if config.VAULT_FILL:
         vault_filler.start()
         asyncio.ensure_future(_report())
