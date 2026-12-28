@@ -349,7 +349,7 @@ async def apinodes_cmd(client, message):
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
-@Client.on_message(filters.command(["trending"]) & filters.private)
+@Client.on_message(filters.command(["trending"]))
 async def trending_cmd(client, message):
     """Owner only: the YouTube Music trending collector (stores song data in MongoDB, posts it to a channel)."""
     if not message.from_user or not is_owner(message.from_user.id):
@@ -389,6 +389,23 @@ async def trending_cmd(client, message):
         attr = yt.KV_KEYS[a[1]]
         setattr(yt.Settings, attr, type(getattr(yt.Settings, attr))(float(a[2])))
         return await message.reply_text(f"✅ {a[1]} = {a[2]}")
+    if sub == "radio":
+        arg = a[1] if len(a) > 1 else ""
+        if arg == "here" and message.chat.type.name in ("GROUP", "SUPERGROUP"):
+            arg = str(message.chat.id)
+        if arg == "off":
+            arg = "0"
+        if not arg.lstrip("-").isdigit():
+            return await message.reply_text("/trending radio here (send it inside the group) · /trending radio &lt;group id&gt; · /trending radio off\n"
+                                            "Only ONE group plays the trending songs 24/7. The assistant account must be able to join it.")
+        yt.Settings.radio_chat = int(arg)
+        await cred.set_kv("ytm_radio_chat", arg)
+        if int(arg) and not yt.status["running"]:
+            await cred.set_kv("ytm_on", "1")
+            yt.Settings.enabled = True
+            yt.start()
+        return await message.reply_text(f"📻 Radio group: {arg}. It now keeps a trending song playing there, every song downloaded from YouTube with yt-dlp, and the bot stores each in the vault as it plays."
+                                        if int(arg) else "📻 Radio off.")
     if sub == "probe":  # what YouTube Music really returns (to check the library on this server)
         try:
             from services import music_search
@@ -398,7 +415,7 @@ async def trending_cmd(client, message):
             return await message.reply_text(f"✅ get_explore works. Sections: {keys}")
         except Exception as e:  # noqa: BLE001
             return await message.reply_text(f"❌ {type(e).__name__}: {str(e)[:200]}")
-    await message.reply_text("/trending start | stop | status | stats | collect | probe\n/trending channel &lt;id&gt; (0 = log chat)\n"
+    await message.reply_text("/trending start | stop | status | stats | collect | probe\n/trending radio here | &lt;group id&gt; | off\n/trending channel &lt;id&gt; (0 = log chat)\n"
                              "/trending set &lt;interval|songs|requests|timeout|retries|tolerance&gt; &lt;number&gt;")
 
 
