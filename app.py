@@ -132,6 +132,9 @@ async def main():
     config.VAULT_FILL_WINDOW = (await _cred.get_kv("vf_window")) or config.VAULT_FILL_WINDOW
     from services import catalog as _catalog
     _catalog.ENABLED = (await _cred.get_kv("catalog_on")) != "0"
+    _mq, _mi = await _cred.get_kv("max_queue"), await _cred.get_kv("max_import")
+    config.MAX_QUEUE = int(_mq) if _mq.isdigit() else config.MAX_QUEUE
+    config.MAX_PLAYLIST_IMPORT = int(_mi) if _mi.isdigit() else config.MAX_PLAYLIST_IMPORT
     config.SEARCH_LIKE_OTHERS = (await _cred.get_kv("search_like")) != "0"
     from services import covers as _covers
     _covers.YOUTUBE_LAST_RESORT = (await _cred.get_kv("cover_yt")) != "0"
