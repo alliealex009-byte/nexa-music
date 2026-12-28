@@ -480,6 +480,11 @@ RADIO_NAME = "Trending"
 RADIO_AHEAD = 2  # songs of ours waiting in the queue; more are added as they play
 
 
+def is_radio(chat_id: int) -> bool:
+    """True for the one group the radio plays in 24/7 (while the collector is on): no auto-pause, no auto-leave."""
+    return bool(Settings.radio_chat and chat_id == Settings.radio_chat and status["running"])
+
+
 def radio_track(rec: dict):
     from services.models import Track
 

@@ -441,6 +441,18 @@ def _is_collection_url(url: str) -> bool:
 
 
 async def _from_url(url: str, limit: int) -> list[Track]:
+    tracks = await _from_url_inner(url, limit)
+    if len(tracks) > 1:  # a playlist / album: the second VPS stores all of its songs in the vault in the background
+        try:
+            from services import vault_jobs
+
+            asyncio.ensure_future(vault_jobs.enqueue(tracks))
+        except Exception:  # noqa: BLE001
+            pass
+    return tracks
+
+
+async def _from_url_inner(url: str, limit: int) -> list[Track]:
     plat = link_resolver.platform(url)
     if plat == "saavn":
         one = await saavn.from_link(url)

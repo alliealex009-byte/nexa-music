@@ -73,6 +73,19 @@ async def tick(now: float | None = None) -> list[tuple[int, str]]:
             if await player.auto_resume(chat_id):
                 actions.append((chat_id, "mute_resumed"))
                 await player._notice(chat_id, "assistant_unmuted")
+        try:
+            from services import ytm_trending
+
+            if ytm_trending.is_radio(chat_id):  # the 24/7 trending radio group is never auto-paused or left
+                _empty_ticks.pop(chat_id, None)
+                _empty_since.pop(chat_id, None)
+                if chat_id in player.manual_paused:
+                    continue
+                if await player.auto_resume(chat_id):
+                    actions.append((chat_id, "resumed"))
+                continue
+        except ImportError:
+            pass
         count = await humans_in_call(chat_id)
         if count is None:
             log.info("voice-chat monitor: cannot read the listeners in %s", chat_id)
