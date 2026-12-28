@@ -349,6 +349,59 @@ async def apinodes_cmd(client, message):
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
+@Client.on_message(filters.command(["trending"]) & filters.private)
+async def trending_cmd(client, message):
+    """Owner only: the YouTube Music trending collector (stores song data in MongoDB, posts it to a channel)."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import ytm_trending as yt
+
+    a = [x.lower() for x in message.command[1:]]
+    sub = a[0] if a else "status"
+    if sub == "start":
+        if not config.MONGO_URL:
+            return await message.reply_text("❌ MongoDB is not configured (set MONGO_URL in .env).")
+        await cred.set_kv("ytm_on", "1")
+        yt.Settings.enabled = True
+        return await message.reply_text("▶️ Trending collector started." if yt.start() else "ℹ️ It is already running.")
+    if sub == "stop":
+        await cred.set_kv("ytm_on", "0")
+        yt.Settings.enabled = False
+        return await message.reply_text("⏹ Trending collector stopped." if await yt.stop() else "ℹ️ It was not running.")
+    if sub == "collect":
+        if not config.MONGO_URL:
+            return await message.reply_text("❌ MongoDB is not configured (set MONGO_URL in .env).")
+        wait = await message.reply_text("⏳ One collection cycle…")
+        try:
+            r = await yt.run_cycle()
+        except Exception as e:  # noqa: BLE001
+            return await wait.edit_text(f"❌ {type(e).__name__}: {str(e)[:150]}")
+        return await wait.edit_text(f"✅ New: {r['new']} · duplicates skipped: {r['duplicates']} · published: {r['published']}"
+                                    + (f"\n⚠️ {r['error']}" if r["error"] else ""))
+    if sub in ("status", "stats"):
+        return await message.reply_text(await yt.describe())
+    if sub == "channel" and len(a) > 1 and a[1].lstrip("-").isdigit():
+        yt.Settings.channel_id = int(a[1])
+        await cred.set_kv("ytm_channel", a[1])
+        return await message.reply_text(f"✅ Datasets go to {a[1]} (0 = back to the log chat). The bot must be an admin there.")
+    if sub == "set" and len(a) > 2 and a[1] in yt.KV_KEYS and a[2].replace(".", "", 1).isdigit():
+        await cred.set_kv(f"ytm_{a[1]}", a[2])
+        attr = yt.KV_KEYS[a[1]]
+        setattr(yt.Settings, attr, type(getattr(yt.Settings, attr))(float(a[2])))
+        return await message.reply_text(f"✅ {a[1]} = {a[2]}")
+    if sub == "probe":  # what YouTube Music really returns (to check the library on this server)
+        try:
+            from services import music_search
+
+            ex = await asyncio.wait_for(asyncio.to_thread(music_search.ytm_client().get_explore), 25)
+            keys = ", ".join(f"{k}({len(v.get('items') or [])})" if isinstance(v, dict) else k for k, v in list(ex.items())[:12])
+            return await message.reply_text(f"✅ get_explore works. Sections: {keys}")
+        except Exception as e:  # noqa: BLE001
+            return await message.reply_text(f"❌ {type(e).__name__}: {str(e)[:200]}")
+    await message.reply_text("/trending start | stop | status | stats | collect | probe\n/trending channel &lt;id&gt; (0 = log chat)\n"
+                             "/trending set &lt;interval|songs|requests|timeout|retries|tolerance&gt; &lt;number&gt;")
+
+
 @Client.on_message(filters.command(["cover"]) & filters.private)
 async def cover_cmd(client, message):
     """Owner only. /cover youtube on|off: may YouTube's image server be the LAST resort for a cover."""
