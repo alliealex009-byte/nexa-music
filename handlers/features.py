@@ -349,6 +349,22 @@ async def apinodes_cmd(client, message):
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
 
 
+@Client.on_message(filters.command(["searchmode"]))
+async def searchmode_cmd(client, message):
+    """Owner only: /searchmode like (YouTube's first good result, like the other bots) | smart (our own ranking by views etc.)"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    a = [x.lower() for x in message.command[1:]]
+    if a[:1] in (["like"], ["smart"]):
+        config.SEARCH_LIKE_OTHERS = a[0] == "like"
+        await cred.set_kv("search_like", "1" if a[0] == "like" else "0")
+        from services import music_search
+
+        music_search._cache.clear()
+    now = "like the other bots (YouTube's first good result)" if config.SEARCH_LIKE_OTHERS else "smart (our own ranking)"
+    await message.reply_text(f"🔎 Search mode: {now}\n/searchmode like | smart")
+
+
 @Client.on_message(filters.command(["forget"]))
 async def forget_cmd(client, message):
     """Owner only: /forget <the words you typed> - the bot searches that request fresh next time (a wrong remembered pick)."""
