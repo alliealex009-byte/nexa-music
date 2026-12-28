@@ -292,6 +292,16 @@ async def _name_upload(title: str, artist: str, mode: str) -> Track | None:
     return None
 
 
+_FILL = {"song", "songs", "video", "audio", "full", "official", "lyrics", "lyrical", "new"}
+
+
+def _same_words(query: str, name: str) -> bool:
+    """The typed words ARE the song's name (spelled the same). Not 'sounds like': "mubarika" is not "Mubarak"."""
+    q = [w for w in relevance.tokens(query) if w not in _FILL]
+    n = [w for w in relevance.tokens(name) if w not in _FILL]
+    return bool(q) and q == n
+
+
 def _named(query: str, title: str) -> bool:
     """True when the title starts with the very name that was typed, spelled alike enough ("mubarika mubarika" ~ "Mubarakaan
     Mubarakaan | Wedding Song | ..."). Words typed that belong to the rest of the title (wedding, song) are ignored."""
@@ -339,7 +349,7 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
         sc, ordered = _verdict(query, stored)
         # only a song whose NAME is what was typed is used without asking anyone ("teri meri" must not play the
         # stored "Teri Meri Kahaani" when the famous "Teri Meri" exists)
-        if catalog.exact(query, ordered[0].title.split(" - ", 1)[-1], ordered[0].title.split(" - ", 1)[0]):
+        if _same_words(query, ordered[0].title.split(" - ", 1)[-1]):
             log.info("search %r -> vault (match %.2f): %s", query[:60], sc, ordered[0].title[:70])
             return ordered
     yt_task = asyncio.ensure_future(_youtube_search(query, limit, mode))
@@ -356,10 +366,11 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
     yt_sc = relevance.score(query, yt[0].title) if yt else -1.0  # YouTube's own order is kept; the score only compares
     sv_sc, sv_ord = _verdict(query, sv) if sv else (-1.0, [])
     st_sc, st_ord = _verdict(query, stored) if stored else (-1.0, [])
-    # Candidates in order of trust. A later one must beat the earlier one clearly (0.15) and really match (>= GOOD).
+    # YouTube's answer is the song (like the other bots: its first result). JioSaavn / the vault replace it only when YouTube's
+    # best is a poor match (< LOW) and theirs is clearly better.
     chosen, name, score = (yt, "YouTube", yt_sc) if yt else ([], "", -1.0)
     for cand, cname, csc in ((sv_ord, "JioSaavn", sv_sc), (st_ord, "vault", st_sc)):
-        if cand and csc >= relevance.GOOD and (not chosen or csc > score + 0.15):
+        if cand and csc >= relevance.GOOD and (not chosen or (score < LOW and csc > score + 0.15)):
             chosen, name, score = cand, cname, csc
     if not chosen:  # YouTube had nothing: the best of what the others have, even if it is only a rough match
         rough = sorted(((sv_sc, sv_ord, "JioSaavn"), (st_sc, st_ord, "vault")), key=lambda x: -x[0])[0]
@@ -585,6 +596,8 @@ async def _search_both(query: str) -> list[Track]:
 
 
 async def _remember(query: str, track: Track) -> None:
+    if relevance.score(query, track.title) < 0.9:  # a rough pick is not remembered: it would come back wrong every time
+        return
     try:
         from services import vault
 

@@ -45,6 +45,12 @@ class Settings:
     timeout = 20.0
     retries = 3
     tolerance = 5
+    vault_save = True       # download every collected song with yt-dlp and store it in the vault (/trending vault on|off)
+
+    @staticmethod
+    def enabled_vault_ready() -> bool:
+        return bool(config.MONGO_URL)
+
     radio_chat = 0          # the ONE group where the collected songs are played 24/7 (set with /trending radio)
 
     @classmethod
@@ -156,7 +162,7 @@ class Store:
     async def claim(self, rec: dict) -> bool:
         """Atomic: insert, and treat a duplicate-key error as 'already collected'. True = this call collected it."""
         doc = dict(rec, source=SOURCE, collected_at=datetime.now(timezone.utc), published_at=None,
-                   publication_status="pending", radio_queued_at=None, title_norm=norm(rec["title"]), artist_norm=norm(rec["artist"]))
+                   publication_status="pending", radio_queued_at=None, vault_status=None, title_norm=norm(rec["title"]), artist_norm=norm(rec["artist"]))
         try:
             await self.coll.insert_one(doc)
         except self.Duplicate:
@@ -194,6 +200,18 @@ class Store:
         docs = await self.coll.find({}).limit(300).to_list(300)
         return [d for d in docs if d.get("radio_queued_at")]
 
+    async def next_for_vault(self) -> list[dict]:
+        """Collected songs not yet saved into the song vault, oldest first."""
+        return await self.coll.find({"vault_status": None}).sort("collected_at", 1).limit(1).to_list(1)
+
+    async def mark_vault(self, video_id: str, status: str):
+        await self.coll.update_one({"video_id": video_id}, {"$set": {"vault_status": status}})
+
+    async def vault_try(self, video_id: str) -> int:
+        await self.coll.update_one({"video_id": video_id}, {"$inc": {"vault_tries": 1}})
+        d = await self.coll.find_one({"video_id": video_id}) or {}
+        return int(d.get("vault_tries", 0))
+
     async def inc(self, **counts):
         await self.meta.update_one({"_id": "stats"}, {"$inc": counts}, upsert=True)
 
@@ -206,6 +224,9 @@ class Store:
             "collected": await self.coll.count_documents({}),
             "published": await self.coll.count_documents({"publication_status": "published"}),
             "unpublished": await self.coll.count_documents({"publication_status": {"$in": ["pending", "failed"]}}),
+            "vault_stored": await self.coll.count_documents({"vault_status": "stored"}),
+            "vault_waiting": await self.coll.count_documents({"vault_status": None}),
+            "vault_failed": await self.coll.count_documents({"vault_status": "failed"}),
             **{k: m.get(k, 0) for k in ("api_requests", "discovered", "duplicates", "failed_publications")},
             "last_success": m.get("last_success"), "last_error": m.get("last_error", ""),
         }
@@ -341,9 +362,10 @@ def _flood_wait(err: str) -> int:
 
 
 # ---------------------------------------------------------------- one cycle + the worker
-status = {"radio_chat": 0, "radio_last": "", "radio_error": "", "radio_played": 0, "running": False, "requests": 0, "cycles": 0, "last_error": "", "last_cycle": 0.0, "now": ""}
+status = {"vault_saved": 0, "vault_error": "", "radio_chat": 0, "radio_last": "", "radio_error": "", "radio_played": 0, "running": False, "requests": 0, "cycles": 0, "last_error": "", "last_cycle": 0.0, "now": ""}
 _task: asyncio.Task | None = None
 _radio_task: asyncio.Task | None = None
+_vault_task: asyncio.Task | None = None
 _lock = asyncio.Lock()
 
 
@@ -387,6 +409,70 @@ async def run_cycle(st: Store | None = None, fetch=None, send=None) -> dict:
         status["cycles"] += 1
         status["last_cycle"] = time.time()
     return result
+
+
+# ---------------------------------------------------------------- saving the collected songs into the song vault
+async def vault_tick(st: Store, is_stored=None, get_src=None, store_fn=None, max_seconds: int | None = None) -> str:
+    """Take ONE collected song that is not in the vault yet, download its audio from YouTube with yt-dlp (never JioSaavn) and
+    store it in the song vault (the same private channel and tags as every song the bot plays). Returns what happened."""
+    if not (is_stored and get_src and store_fn):  # the real bot; tests pass their own
+        from services import audio_provider, vault
+
+        if not vault.enabled():
+            return "vault off"
+        is_stored = is_stored or vault.already_stored
+        get_src = get_src or audio_provider._get_source
+        max_seconds = max_seconds or config.VAULT_MAX_SECONDS
+
+        async def store_fn(key, track, src):
+            vault._storing.add(key)
+            await vault._store_safe(key, track, src)
+    docs = await st.next_for_vault()
+    if not docs:
+        return "idle"
+    rec = docs[0]
+    track, key = radio_track(rec), "yt:" + rec["video_id"]
+    if max_seconds and track.duration and track.duration > max_seconds:
+        await st.mark_vault(rec["video_id"], "skipped")
+        return "skipped (too long)"
+    if await is_stored(key, track):
+        await st.mark_vault(rec["video_id"], "stored")
+        return f"already in the vault: {rec['title'][:40]}"
+    src = None
+    try:
+        src = await get_src(track)
+        if src:
+            await store_fn(key, track, src)
+    except Exception as e:  # noqa: BLE001
+        status["vault_error"] = f"{type(e).__name__}: {str(e)[:100]}"
+    if src and await is_stored(key, track):
+        await st.mark_vault(rec["video_id"], "stored")
+        status["vault_saved"] += 1
+        return f"stored: {rec['title'][:40]}"
+    if await st.vault_try(rec["video_id"]) >= 3:  # three real tries: give up on this one, the next song goes on
+        await st.mark_vault(rec["video_id"], "failed")
+    status["vault_error"] = status["vault_error"] or f"could not store {rec['title'][:40]}"
+    return "failed"
+
+
+async def _vault_loop():
+    try:
+        while True:
+            pause = 30
+            if Settings.vault_save and Settings.enabled_vault_ready():
+                try:
+                    r = await vault_tick(await store())
+                    if r != "idle":
+                        log.info("trending -> vault: %s", r)
+                        pause = 12 if r.startswith(("stored", "already", "skipped")) else 45
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    status["vault_error"] = f"{type(e).__name__}: {str(e)[:100]}"
+                    pause = 60
+            await asyncio.sleep(pause)
+    except asyncio.CancelledError:
+        pass
 
 
 # ---------------------------------------------------------------- the radio: plays the collected songs in ONE group
@@ -481,27 +567,29 @@ async def _loop():
 
 def start() -> bool:
     """False when already running (never two workers)."""
-    global _task, _radio_task
+    global _task, _radio_task, _vault_task
     if _task and not _task.done():
         return False
     _task = asyncio.ensure_future(_loop())
+    if not _vault_task or _vault_task.done():
+        _vault_task = asyncio.ensure_future(_vault_loop())
     if not _radio_task or _radio_task.done():
         _radio_task = asyncio.ensure_future(_radio_loop())
     return True
 
 
 async def stop() -> bool:
-    global _task, _radio_task
+    global _task, _radio_task, _vault_task
     if not _task or _task.done():
         return False
-    for t in (_task, _radio_task):
+    for t in (_task, _radio_task, _vault_task):
         if t and not t.done():
             t.cancel()
             try:
                 await t
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
-    _task = _radio_task = None
+    _task = _radio_task = _vault_task = None
     return True
 
 
@@ -515,6 +603,7 @@ async def load_settings():
             setattr(Settings, attr, type(getattr(Settings, attr))(float(raw)) if isinstance(getattr(Settings, attr), (int, float)) else raw)
     rc = await cred.get_kv("ytm_radio_chat", "")
     Settings.radio_chat = int(rc) if rc.lstrip("-").isdigit() else 0
+    Settings.vault_save = (await cred.get_kv("ytm_vault", "1")) != "0"
     ch = await cred.get_kv("ytm_channel", "")
     if ch.lstrip("-").isdigit() and int(ch):
         Settings.channel_id = int(ch)
@@ -537,7 +626,9 @@ async def describe() -> str:
     last = t["last_success"].strftime("%Y-%m-%d %H:%M UTC") if hasattr(t["last_success"], "strftime") else "never"
     return (head + f"\nAPI Requests: {t['api_requests']}\nSongs Discovered: {t['discovered']}\nUnique Songs Collected: {t['collected']}\n"
             f"Duplicates Skipped: {t['duplicates']}\nPublished: {t['published']}\nWaiting to publish: {t['unpublished']}\n"
-            f"Failed Publications: {t['failed_publications']}\nLast successful collection: {last}\n"
+            f"Failed Publications: {t['failed_publications']}\n"
+            f"Saved in the vault: {t['vault_stored']} · waiting {t['vault_waiting']} · gave up {t['vault_failed']}"
+            f"{' · ⚠️ ' + s['vault_error'] if s['vault_error'] else ''}{'' if Settings.vault_save else ' · (saving is OFF)'}\nLast successful collection: {last}\n"
             f"Last API error: {t['last_error'] or s['last_error'] or '—'}\n\n"
             f"Every {Settings.interval}s · {Settings.songs_per_cycle} songs per cycle · max {Settings.max_requests} requests · "
             f"duration tolerance {Settings.tolerance}s · channel {target_chat()}\n\n"

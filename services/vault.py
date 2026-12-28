@@ -473,6 +473,11 @@ def _qkey(query: str) -> str:
     return " ".join(sorted(re.findall(r"\w+", (query or "").lower())))[:120]
 
 
+async def forget_query(query: str) -> int:
+    """Forget what this typed request was answered with (the next play searches again)."""
+    return await db.query_delete(_qkey(query))
+
+
 async def note_query(query: str, track: Track) -> None:
     """Remember that this typed request was answered with this song, so asking again skips the search."""
     key = key_for(track)
