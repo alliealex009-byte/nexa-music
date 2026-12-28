@@ -416,11 +416,11 @@ async def _search_uncached(query: str, limit: int = 5, allow_keys: bool = True) 
     return result[: max(limit, 1)]
 
 
-def _url_work(url: str, flat: bool):
+def _url_work(url: str, flat: bool, cap: int = 0):
     def work(opts):
         o = {**opts, "skip_download": True, "noplaylist": not flat, "extract_flat": "in_playlist" if flat else False}
         if flat:
-            o["playlistend"] = config.MAX_PLAYLIST_IMPORT
+            o["playlistend"] = cap or config.MAX_PLAYLIST_IMPORT
         with yt_dlp.YoutubeDL(o) as ydl:
             return ydl.extract_info(url, download=False)
     return work
@@ -446,7 +446,7 @@ async def _from_url(url: str, limit: int) -> list[Track]:
         try:
             from services import vault_jobs
 
-            asyncio.ensure_future(vault_jobs.enqueue(tracks))
+            asyncio.ensure_future(vault_jobs.enqueue_playlist(url, tracks))
         except Exception:  # noqa: BLE001
             pass
     return tracks

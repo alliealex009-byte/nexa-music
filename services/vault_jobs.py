@@ -18,7 +18,7 @@ import config
 log = logging.getLogger("vault_jobs")
 
 COLLECTION = "vault_jobs"
-MAX_PER_PLAYLIST = 300
+MAX_PER_PLAYLIST = 600  # the vault gets the WHOLE playlist; only the play queue is limited (MAX_PLAYLIST_IMPORT)
 MAX_TRIES = 3
 PACE = 6.0  # seconds between songs on the worker
 STALE_SECONDS = 1800  # a job "working" for 30 minutes was lost with a crashed worker: it goes back to pending
@@ -73,6 +73,38 @@ async def enqueue(tracks, c=None, limit: int = MAX_PER_PLAYLIST) -> int:
     except Exception as e:  # noqa: BLE001
         log.info("could not queue playlist songs: %s", type(e).__name__)
     return n
+
+
+async def full_playlist(url: str, fallback) -> list:
+    """Every song of the link (not just the few that go into the play queue). Falls back to what the play queue got."""
+    from services import link_resolver, music_search
+    from services.models import Track
+
+    try:
+        if link_resolver.platform(url) and link_resolver.platform(url) != "saavn":
+            names = await link_resolver.to_queries(url, MAX_PER_PLAYLIST)
+            if len(names) > len(fallback):
+                return [Track(title=q, url=f"search:{q}", source="query") for q in names]
+        elif music_search._is_collection_url(url):
+            info, _ = await music_search.ytdlp_util.run(music_search._url_work(url, True, MAX_PER_PLAYLIST))
+            out = []
+            for e in (info or {}).get("entries") or []:
+                vid = (e or {}).get("id") or ""
+                if re.fullmatch(r"[\w-]{11}", vid):
+                    out.append(Track(title=e.get("title") or "Unknown", url=f"https://www.youtube.com/watch?v={vid}",
+                                     duration=int(e.get("duration") or 0), source="youtube"))
+            if len(out) > len(fallback):
+                return out
+    except Exception as e:  # noqa: BLE001
+        log.info("full playlist not read (%s), using the play-queue part", type(e).__name__)
+    return list(fallback)
+
+
+async def enqueue_playlist(url: str, fallback) -> int:
+    if not config.MONGO_URL or config.WORKER_MODE:
+        return 0
+    tracks = await full_playlist(url, fallback)
+    return await enqueue(tracks)
 
 
 async def counts(c=None) -> dict:

@@ -276,6 +276,91 @@ async def _ytm_call(fn_name: str, *args, **kwargs):
     raise ApiError(f"{fn_name} failed: {type(last).__name__} {str(last)[:100]}")
 
 
+# ---------------------------------------------------------------- year-by-year sweep
+SWEEP_LANGS = ("Bollywood Hindi", "Punjabi", "Haryanvi", "Bhojpuri")
+SWEEP_EVERGREEN = ("evergreen Bollywood romantic", "90s evergreen Hindi", "80s old Hindi classic songs", "70s golden era Hindi songs",
+                   "60s old Hindi songs", "Kishore Kumar hits", "Lata Mangeshkar hits", "Mohammed Rafi hits", "Udit Narayan Alka Yagnik hits",
+                   "Kumar Sanu hits", "Punjabi evergreen hits", "Haryanvi evergreen hits", "Bhojpuri evergreen hits", "Rajasthani songs",
+                   "Gujarati songs", "Marathi songs", "Bengali songs", "Tamil hits", "Telugu hits")
+sweep = {"pos": 0, "fetched": False, "buf": [], "on": True}
+
+
+SWEEP_VARIANTS = ("top songs", "superhit songs", "romantic songs", "sad songs", "party dance songs", "new songs", "hit songs", "best songs")
+
+
+def sweep_queries(this_year: int | None = None) -> list[tuple[str, int | None, str]]:
+    """(search text, year or None, kind). One year at a time, newest first (this year, then one less ... down to 1990): for each
+    language a playlist search plus several song searches (top / superhit / romantic / sad / party ...), which together reach
+    1000+ different songs per year. Evergreen lists come last."""
+    top = this_year or datetime.now(timezone.utc).year
+    out = []
+    for y in range(top, 1989, -1):
+        for lang in SWEEP_LANGS:
+            out.append((f"{lang} top songs {y}", y, "playlist"))
+        for var in SWEEP_VARIANTS:
+            for lang in SWEEP_LANGS:
+                out.append((f"{lang} {var} {y}", y, "songs"))
+    return out + [(q, None, "songs") for q in SWEEP_EVERGREEN] + [(q, None, "playlist") for q in SWEEP_EVERGREEN]
+
+
+def _year_ok(item: dict, year: int | None) -> bool:
+    y = str(item.get("year") or "").strip()
+    return year is None or not y.isdigit() or int(y) == year
+
+
+async def _sweep_fill(st, max_requests: int, start: int):
+    """Keep ``sweep['buf']`` stocked with songs not collected yet, working through the query list in order."""
+    qs = sweep_queries()
+    for _ in range(4):  # a few queries at most per cycle
+        buf = []
+        for r in sweep["buf"]:
+            try:
+                if not await st.known_version(r):
+                    buf.append(r)
+            except Exception:  # noqa: BLE001
+                buf.append(r)
+        sweep["buf"] = buf
+        if buf or sweep["pos"] >= len(qs) or status["requests"] - start >= max_requests:
+            return
+        if sweep["fetched"]:
+            sweep["pos"] += 1
+        if sweep["pos"] >= len(qs):
+            return
+        sweep["fetched"] = True
+        text, year, kind = qs[sweep["pos"]]
+        try:
+            from database import credentials as cred
+
+            await cred.set_kv("ytm_sweep_pos", str(sweep["pos"]))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if kind == "playlist":  # the three best playlists of that search, up to 300 songs each
+                items = []
+                found = await _ytm_call("search", text, filter="playlists", limit=5, ignore_spelling=True)
+                for pl in (found or [])[:3]:
+                    pid = (pl or {}).get("browseId") or ""
+                    pid = pid[2:] if pid.startswith("VL") else pid
+                    if pid and status["requests"] - start < max_requests + 6:
+                        data = await _ytm_call("get_playlist", pid, limit=300)
+                        items += (data or {}).get("tracks") or []
+            else:
+                items = await _ytm_call("search", text, filter="songs", limit=150, ignore_spelling=True)
+        except ApiError as e:
+            log.warning("sweep search %r failed: %s", text, e)
+            return
+        recs, seen_ids = [], set()
+        for it in items or []:
+            if not _year_ok(it, year):
+                continue
+            rec = parse_item(it)
+            if rec and rec["video_id"] not in seen_ids:
+                seen_ids.add(rec["video_id"])
+                recs.append(rec)
+        status["sweep_now"] = f"{text} ({len(recs)})"
+        sweep["buf"] = recs
+
+
 async def fetch_candidates(max_requests: int) -> list[dict]:
     """Songs from YouTube Music's Explore -> Trending / Top songs. Shuffled. A playlist id found there is opened too (up to
     100 songs, ytmusicapi pages through it). Stops after ``max_requests`` API calls."""
@@ -306,6 +391,13 @@ async def fetch_candidates(max_requests: int) -> list[dict]:
                 found[rec["video_id"]] = {**found.get(rec["video_id"], {}), **{k: v for k, v in rec.items() if v}}
     out = list(found.values())
     random.shuffle(out)
+    if sweep["on"]:  # then the old songs, newest year first (the radio plays them in the order they were collected)
+        try:
+            await _sweep_fill(await store(), max_requests, start)
+            seen = {r["video_id"] for r in out}
+            out += [r for r in sweep["buf"] if r["video_id"] not in seen][: max(Settings.songs_per_cycle * 3, 30)]
+        except Exception as e:  # noqa: BLE001
+            log.warning("sweep: %s", e)
     return out
 
 
@@ -609,6 +701,9 @@ async def load_settings():
     rc = await cred.get_kv("ytm_radio_chat", "")
     Settings.radio_chat = int(rc) if rc.lstrip("-").isdigit() else 0
     Settings.vault_save = (await cred.get_kv("ytm_vault", "1")) != "0"
+    sweep["on"] = (await cred.get_kv("ytm_sweep", "1")) != "0"
+    sp = await cred.get_kv("ytm_sweep_pos", "")
+    sweep["pos"] = int(sp) if sp.isdigit() else 0
     ch = await cred.get_kv("ytm_channel", "")
     if ch.lstrip("-").isdigit() and int(ch):
         Settings.channel_id = int(ch)
@@ -637,5 +732,7 @@ async def describe() -> str:
             f"Last API error: {t['last_error'] or s['last_error'] or '—'}\n\n"
             f"Every {Settings.interval}s · {Settings.songs_per_cycle} songs per cycle · max {Settings.max_requests} requests · "
             f"duration tolerance {Settings.tolerance}s · channel {target_chat()}\n\n"
+            f"HISTORY SWEEP (2026 → 1990, then evergreen): {'ON' if sweep['on'] else 'OFF'} · step {sweep['pos'] + 1}/{len(sweep_queries())}"
+            f" · now: {status.get('sweep_now') or '—'}\n\n"
             f"RADIO (plays them 24/7): " + (f"group {Settings.radio_chat} · played {s['radio_played']} · last: {s['radio_last'] or '—'}"
                                           + (f" · ⚠️ {s['radio_error']}" if s["radio_error"] else "") if Settings.radio_chat else "off — /trending radio <group id>"))
