@@ -377,7 +377,7 @@ def _bitrate(seconds: int) -> str:
     return "128k" if seconds <= 2400 else "96k"
 
 
-async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
+async def _store_inner(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
     full_title = html.unescape(track.title or "")
     title, artist = split_title(full_title)
     artist = html.unescape(artist)
@@ -430,6 +430,62 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
         return rec
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+_locks: dict[str, asyncio.Lock] = {}
+LOCK_STALE = 1200  # a claim older than 20 minutes belongs to a machine that died
+
+
+async def _claim(name: str) -> bool:
+    """One machine at a time per song: the main bot and every worker share MongoDB, so a unique id there is the lock."""
+    if not config.MONGO_URL:
+        return True
+    try:
+        from services import mongo_backup
+
+        col = mongo_backup._client()[config.MONGO_DB]["vault_locks"]
+        try:
+            await col.insert_one({"_id": name, "t": time.time(), "bot": BOT_ID})
+            return True
+        except Exception as e:  # noqa: BLE001 (duplicate id = somebody else has it)
+            if "duplicate" not in str(e).lower() and "E11000" not in str(e):
+                return True  # database trouble: do not block storing
+            res = await col.update_one({"_id": name, "t": {"$lt": time.time() - LOCK_STALE}}, {"$set": {"t": time.time(), "bot": BOT_ID}})
+            return getattr(res, "modified_count", 0) == 1
+    except Exception:  # noqa: BLE001
+        return True
+
+
+async def _release(name: str):
+    if not config.MONGO_URL:
+        return
+    try:
+        from services import mongo_backup
+
+        await mongo_backup._client()[config.MONGO_DB]["vault_locks"].delete_one({"_id": name})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
+    """Store a song once. Two tasks here, or two machines, can never upload the same song at the same moment (that made the
+    duplicates in the vault channel): a lock per song name, then a second look at the index inside it."""
+    name = alias_key(track.title) or key
+    lock = _locks.setdefault(name, asyncio.Lock())
+    async with lock:
+        try:
+            if await already_stored(key, track):
+                return await db.get(key)
+            if not await _claim(name):
+                log.info("vault: %s is being stored by another machine", key)
+                return None
+            try:
+                return await _store_inner(key, track, src, nice)
+            finally:
+                await _release(name)
+        finally:
+            if not lock.locked() or not lock._waiters:  # drop idle locks
+                _locks.pop(name, None)
 
 
 async def _mtproto_upload(path: str, title: str, artist: str, duration: int, caption: str, thumb: bytes | None, work: str):
