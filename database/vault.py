@@ -131,15 +131,9 @@ async def stats() -> dict:
 
 
 async def _mongo_col():
-    from pymongo import AsyncMongoClient
+    from services import mongo_backup  # the one shared client of this process
 
-    global _client
-    if _client is None:
-        _client = AsyncMongoClient(config.MONGO_URL, serverSelectionTimeoutMS=6000, connectTimeoutMS=6000)
-    return _client[config.MONGO_DB]["vault"]
-
-
-_client = None
+    return mongo_backup.runtime_client()[config.MONGO_DB]["vault"]
 
 
 async def _mongo_get(key: str) -> dict | None:
