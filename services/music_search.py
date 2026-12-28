@@ -131,6 +131,56 @@ def _scrape_duration(d) -> int:
 
 
 _scrape_warned = False
+_ytm = None
+_ytm_warned = False
+
+
+def _ytm_sync(query: str, limit: int) -> list:
+    global _ytm
+    if _ytm is None:
+        from ytmusicapi import YTMusic  # noqa: WPS433
+        _ytm = YTMusic()
+    return _ytm.search(query, filter="songs", limit=limit) or []
+
+
+async def _ytmusic_search(query: str, limit: int) -> list[Track]:
+    """YouTube Music's "Songs" results: the official audio of the song, ordered the way YouTube Music ranks songs (the
+    famous one first). Library: ytmusicapi (no key). Missing/blocked = skipped."""
+    global _ytm_warned
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(_ytm_sync, query, limit), 7)
+    except Exception as e:  # noqa: BLE001
+        if not _ytm_warned:
+            _ytm_warned = True
+            log.warning("ytmusicapi is not answering: %s %s", type(e).__name__, str(e)[:120])
+        return []
+    out = []
+    for r in rows:
+        try:
+            vid = r.get("videoId")
+            if not vid:
+                continue
+            artist = ", ".join(a.get("name", "") for a in (r.get("artists") or []) if a.get("name"))
+            title = r.get("title") or "Unknown"
+            dur = int(r.get("duration_seconds") or 0) or _scrape_duration(r.get("duration"))
+            out.append(Track(
+                title=f"{artist} - {title}" if artist else title,
+                url=f"https://www.youtube.com/watch?v={vid}",
+                duration=dur,
+                thumbnail=((r.get("thumbnails") or [{}])[-1].get("url") or ""),
+            ))
+        except Exception:  # noqa: BLE001
+            continue
+    log.info("ytmusic: %d song(s) for %r", len(out), query[:40])
+    return out
+
+
+async def _web_search(query: str, limit: int) -> list[Track]:
+    """YouTube Music songs + the YouTube search page, asked together. The songs come first (official audio, famous
+    first), then the videos (they carry view counts and cover what is not a 'song': Bhojpuri videos, live, remixes)."""
+    ytm, web = await asyncio.gather(_ytmusic_search(query, limit), _scrape_search(query, limit))
+    seen = {t.url.rsplit("=", 1)[-1] for t in ytm}
+    return ytm + [t for t in web if t.url.rsplit("=", 1)[-1] not in seen]
 
 
 async def _scrape_search(query: str, limit: int) -> list[Track]:
@@ -168,7 +218,7 @@ async def _youtube_search(query: str, limit: int, mode: str) -> list[Track]:
         got = await _keys_search(query, limit)
         if got:
             return got
-    got = await _scrape_search(query, limit)  # primary: the scraping library (no yt-dlp, no key); the others catch a failure
+    got = await _web_search(query, limit)  # primary: the scraping library (no yt-dlp, no key); the others catch a failure
     if got:
         return got
     if ytapi.usable():
