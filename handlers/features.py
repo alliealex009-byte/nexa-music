@@ -313,6 +313,17 @@ async def apicookies_cmd(client, message):
     await message.reply_text("\n".join(lines) + "\n\nThe API now uses a different account for each request. /apicookies copies all of them, /apicookies &lt;slot&gt; just one.")
 
 
+async def _share_nodes():
+    """Workers use the same YouTube API / AaruAPI nodes (through Redis) when Redis is set up."""
+    from services import bulk, rstore
+
+    if rstore.enabled():
+        try:
+            await bulk.push_nodes()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @Client.on_message(filters.command(["apinodes", "apinode"]) & filters.private)
 async def apinodes_cmd(client, message):
     """Owner only. Extra servers running our YouTube API (each has its own IP address, so YouTube blocks them separately).
@@ -331,6 +342,7 @@ async def apinodes_cmd(client, message):
         ytapi.EXTRA[:] = [e for e in ytapi.EXTRA if e.get("name") != name]
         ytapi.EXTRA.append({"name": name, "url": url.rstrip("/"), "key": key, "admin": admin})
         await cred.set_kv("ytapi_nodes", json.dumps(ytapi.EXTRA))
+        await _share_nodes()
         try:
             await message.delete()  # it holds the key
         except Exception:  # noqa: BLE001
@@ -340,6 +352,7 @@ async def apinodes_cmd(client, message):
         before = len(ytapi.EXTRA)
         ytapi.EXTRA[:] = [e for e in ytapi.EXTRA if e.get("name") != a[1]]
         await cred.set_kv("ytapi_nodes", json.dumps(ytapi.EXTRA))
+        await _share_nodes()
         return await message.reply_text("🗑 Removed." if len(ytapi.EXTRA) < before else "❌ No node with that name.")
     if a[:1] == ["test"]:
         return await message.reply_text(await ytapi.test())
@@ -347,6 +360,77 @@ async def apinodes_cmd(client, message):
     lines = [f"• {n.name} — {n.url} · {'⏸ resting' if n.resting() else '✅ ready'} · {n.ok} good answers" for n in ns] or ["(none yet)"]
     await message.reply_text("🌐 <b>YouTube API nodes</b> (asked in turn; a failing one is skipped)\n" + "\n".join(lines) +
                              "\n\n/apinodes add &lt;name&gt; &lt;url&gt; &lt;key&gt; [admin-token]\n/apinodes remove &lt;name&gt;\n/apinodes test")
+
+
+@Client.on_message(filters.command(["aaru"]) & filters.private)
+async def aaru_cmd(client, message):
+    """Owner only: AaruAPI servers (your Rust download API). /aaru add <name> <url> <key> · /aaru remove <name> · /aaru test"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import aaru, bulk, rstore
+
+    a = message.command[1:]
+    if a[:1] == ["add"] and len(a) >= 4:
+        name, url, key = a[1], a[2], a[3]
+        if not url.startswith("http"):
+            return await message.reply_text("❌ The address must start with http:// or https://")
+        aaru.EXTRA[:] = [e for e in aaru.EXTRA if e.get("name") != name]
+        aaru.EXTRA.append({"name": name, "url": url.rstrip("/"), "key": key})
+        await cred.set_kv("aaru_nodes", aaru.dump_extra())
+        if rstore.enabled():
+            try:
+                await bulk.push_nodes()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            await message.delete()  # it holds the key
+        except Exception:  # noqa: BLE001
+            pass
+        return await message.reply_text(f"✅ AaruAPI “{name}” saved (I deleted your message with the key; every worker gets it within 2 minutes).\n" + await aaru.test())
+    if a[:1] == ["remove"] and len(a) >= 2:
+        before = len(aaru.EXTRA)
+        aaru.EXTRA[:] = [e for e in aaru.EXTRA if e.get("name") != a[1]]
+        await cred.set_kv("aaru_nodes", aaru.dump_extra())
+        if rstore.enabled():
+            try:
+                await bulk.push_nodes()
+            except Exception:  # noqa: BLE001
+                pass
+        return await message.reply_text("🗑 Removed." if len(aaru.EXTRA) < before else "❌ No AaruAPI with that name.")
+    if a[:1] == ["test"]:
+        return await message.reply_text(await aaru.test())
+    await message.reply_text("🚀 <b>AaruAPI</b> (asked first for a song that is not in the vault; a failing one is skipped)\n" + aaru.describe() +
+                             "\n\n/aaru add &lt;name&gt; &lt;url&gt; &lt;key&gt;\n/aaru remove &lt;name&gt;\n/aaru test")
+
+
+@Client.on_message(filters.command(["bulk"]))
+async def bulk_cmd(client, message):
+    """Owner only: the 2,000,000-song catalogue. /bulk · on|off · crawl on|off · pace <s> · seed · redis"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import bulk, rstore
+
+    if not rstore.enabled():
+        return await message.reply_text("❌ Redis is not set up: put REDIS_URL=redis://:password@host:6379/0 in .env (main bot and every worker) and restart. "
+                                        "Guide: docker-compose.redis.yml")
+    a = [x.lower() for x in message.command[1:]]
+    try:
+        if a[:1] in (["on"], ["off"]):
+            await rstore.cfg_set("on", "1" if a[0] == "on" else "0")
+        elif a[:1] == ["crawl"] and a[1:2] in (["on"], ["off"]):
+            await rstore.cfg_set("crawl", "1" if a[1] == "on" else "0")
+        elif a[:1] == ["pace"] and len(a) == 2 and a[1].replace(".", "", 1).isdigit():
+            await rstore.cfg_set("pace", str(max(0.5, min(float(a[1]), 120))))
+        elif a[:1] == ["seed"]:
+            n = await bulk.seed_from_vault()
+            return await message.reply_text(f"🌱 Told the workers about {n} songs already in the vault: they will never download them again.")
+        elif a[:1] == ["redis"]:
+            d = await rstore.diagnostics()
+            return await message.reply_text(f"Redis: {'✅' if d.get('ok') else '❌ ' + d.get('error', '')} · ping {d.get('ping_ms', '—')} ms · memory {d.get('memory', '?')} · "
+                                            f"connections made {d['connects']} · errors {d['errors']}")
+        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed")
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(f"❌ Redis problem: {type(e).__name__}: {str(e)[:100]}")
 
 
 @Client.on_message(filters.command(["vaultjobs"]))
@@ -384,6 +468,48 @@ async def searchmode_cmd(client, message):
         music_search._cache.clear()
     now = "like the other bots (YouTube's first good result)" if config.SEARCH_LIKE_OTHERS else "smart (our own ranking)"
     await message.reply_text(f"🔎 Search mode: {now}\n/searchmode like | smart")
+
+
+@Client.on_message(filters.command(["vaultdel"]))
+async def vaultdel_cmd(client, message):
+    """Owner only: delete wrong / duplicate songs from the vault.
+    /vaultdel <words>        lists matches · /vaultdel <words> yes  deletes ALL listed · /vaultdel <words> dups  keeps the best one, deletes the rest
+    /vaultdel key <yt:ID or sv:ID>  deletes exactly one."""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    a = message.command[1:]
+    if not a:
+        return await message.reply_text("/vaultdel <words>  — list the stored songs with these words\n/vaultdel <words> yes — delete all of them\n"
+                                        "/vaultdel <words> dups — keep the best one, delete the other copies\n/vaultdel key sv:XXXX — delete one exact song")
+    mode = "list"
+    if a[-1].lower() in ("yes", "dups"):
+        mode, a = a[-1].lower(), a[:-1]
+    if a[:1] == ["key"] and len(a) == 2:
+        recs = [r for r in [await _vdb_get(a[1])] if r]
+        words = [a[1]]
+    else:
+        words = [w.lower() for w in a]
+        recs = await vault.find_songs(words) if words else []
+    if not recs:
+        return await message.reply_text("Nothing stored with those words.")
+    shown = "\n".join(f"{i + 1}. {r['title'][:36]} — {(r.get('artist') or '')[:22]} · {int(r.get('duration') or 0) // 60}:{int(r.get('duration') or 0) % 60:02d} · "
+                      f"plays {int(r.get('plays') or 0)} · {r['key']}" for i, r in enumerate(recs[:25]))
+    if mode == "list":
+        return await message.reply_text(f"{len(recs)} stored:\n{shown}\n\n/vaultdel {' '.join(words)} yes — delete all\n/vaultdel {' '.join(words)} dups — keep #1 only")
+    victims = recs if mode == "yes" else recs[1:]
+    res = await vault.remove_songs(victims)
+    from services import music_search
+
+    music_search._cache.clear()
+    await message.reply_text(f"🗑 Deleted {res['songs']} song(s), {res['posts']} channel post(s). "
+                             f"{'Kept: ' + recs[0]['title'][:40] if mode == 'dups' else 'Next play searches fresh.'}\n"
+                             "Other servers pick up the deletion from MongoDB. Posts older than 48 h can fail to delete: remove those by hand.")
+
+
+async def _vdb_get(key: str):
+    from database import vault as _v
+
+    return await _v.get_local(key)
 
 
 @Client.on_message(filters.command(["mongostatus"]))
