@@ -93,6 +93,15 @@ async def main():
 
     ytm_trending.start_worker_saver(threads)  # shares the collected trending/history songs with the main bot (one song = one machine)
     log.info("trending songs: saving them into the vault together with the main bot")
+    from services import rstore
+
+    if rstore.enabled():  # the big catalogue: queue + crawler + downloads shared by every worker (see /bulk on the main bot)
+        from services import bulk
+
+        bulk.start_worker(threads)
+        log.info("bulk catalogue: %s download thread(s) + crawler (one machine crawls at a time)", threads)
+    else:
+        log.info("bulk catalogue is OFF here: REDIS_URL is not set")
     if config.VAULT_FILL:
         vault_filler.start()
         asyncio.ensure_future(_report())
@@ -122,7 +131,8 @@ async def main():
         from services import mongo_backup
 
         await mongo_backup.close_runtime_client()
-        log.info("worker stopped; MongoDB connection closed")
+        await rstore.close()
+        log.info("worker stopped; database connections closed")
 
 
 if __name__ == "__main__":
