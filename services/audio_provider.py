@@ -9,7 +9,7 @@ import time
 import yt_dlp
 
 import config
-from services import music_search, proxy_manager, saavn, vault, ytapi, ytdlp_util
+from services import aaru, music_search, proxy_manager, saavn, vault, ytapi, ytdlp_util
 from services.models import Track
 
 log = logging.getLogger("audio")
@@ -199,6 +199,13 @@ async def _youtube_source(track: Track, retry: bool = False) -> str | None:
     if hit:
         log.info("cache hit: %s (%.1f MB)", os.path.basename(hit), os.path.getsize(hit) / 1048576)
         return hit
+    if not track.video and aaru.usable():  # our AaruAPI first: the fast path for a song that is not in the vault yet
+        vid = music_search.youtube_id(track.url)
+        if vid:
+            path = await aaru.fetch(vid)
+            if path:
+                track.via = "AaruAPI"
+                return path
     if not track.video and ytapi.usable():
         vid = music_search.youtube_id(track.url)
         if vid:

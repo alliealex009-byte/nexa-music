@@ -1,0 +1,484 @@
+"""Bulk catalogue: millions of official songs into the vault, by every worker together, no song twice.
+
+Three jobs, all coordinated through Redis (services/rstore.py):
+
+  CRAWLER   walks YouTube Music artist -> albums/singles -> tracks (ytmusicapi), keeps only OFFICIAL songs (audio tracks and
+            official music videos, 1 to 30 minutes), and puts each new song into one shared queue, newest year first.
+            Runs on one machine at a time (a Redis lock), slowly, so YouTube is never hammered.
+  CONSUMER  every worker thread takes one song from the queue (atomic: two machines can never get the same one), downloads it
+            (your AaruAPI first, then our YouTube API nodes / yt-dlp), has vault.store convert + tag + upload it to the vault
+            channel, and deletes the downloaded file 5 seconds later.
+  INGEST    the main bot reads the "mail-box" of stored songs from Redis into its own SQLite index, so the songs play instantly.
+
+No repeats: every song is checked twice before it can enter the queue - by YouTube video id AND by "same title + same first
+artist" - with one atomic Redis step, so the three workers, the old vault songs (see /bulk seed) and the trending collector all
+share one memory of what already exists.
+"""
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import random
+import re
+import socket
+import time
+from datetime import datetime, timezone
+
+import config
+from services import rstore
+
+log = logging.getLogger("bulk")
+
+P = "nx:"
+SEEN, SEEN_A, QUEUE, WORK, TRIES, SEQ, STAT = P + "seen", P + "seen_a", P + "q", P + "work", P + "tries", P + "seq", P + "stat"
+ARTISTS, ARTIST_SEEN, ALBUM_SEEN, CRAWL_LOCK, SEED_DONE = P + "artists", P + "artist_seen", P + "album_seen", P + "crawl:lock", P + "seeded"
+MAILBOX = P + "vault"  # stream: records of songs the workers stored
+MAILBOX_MAX = 400000
+QUEUE_HIGH = 40000  # the crawler rests when this many songs are waiting
+MIN_SECONDS = 60
+MAX_TRIES = 3
+STALE = 1800
+WORKER = os.getenv("WORKER_NAME") or socket.gethostname()[:20]
+status = {"stored": 0, "failed": 0, "skipped": 0, "now": "", "last_error": "", "crawled_artists": 0, "crawl_note": "", "running": []}
+
+_BAD = re.compile(r"\b(karaoke|instrumental|cover version|covers?|slowed|reverb|sped up|nightcore|8d audio|mashup|bass boosted|jukebox|"
+                  r"non-?stop|podcast|ringtone|tribute|medley)\b", re.I)
+_OFFICIAL_TYPES = ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV")
+
+
+# ------------------------------------------------------------------------------------------------ keys and filters
+def _words(s: str) -> str:
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", s or "")  # "(From "Movie")", "[Official Audio]" ...
+    s = re.sub(r"\b(official|audio|video|lyrics?|lyrical|full song|hd|4k|feat\.?|ft\.?|with)\b", " ", s.lower())
+    return " ".join(re.findall(r"\w+", s))
+
+
+def song_hash(title: str, artist: str) -> str:
+    """Same song, whatever album / single / compilation it sits on: title words + FIRST artist."""
+    first = re.split(r",|&| and | x | feat\.?| ft\.?", (artist or "").lower())[0]
+    return hashlib.sha1(f"{_words(title)}|{_words(first)}".encode()).hexdigest()[:14]
+
+
+def _seconds(it: dict) -> int:
+    if it.get("duration_seconds"):
+        return int(it["duration_seconds"])
+    d = str(it.get("duration") or "")
+    if re.fullmatch(r"\d+(:\d+){1,2}", d):
+        n = 0
+        for part in d.split(":"):
+            n = n * 60 + int(part)
+        return n
+    return 0
+
+
+def parse_track(it: dict, year: int | None = None, thumb: str = "", album: str = "") -> dict | None:
+    """One YouTube Music result -> a compact queue record, or None when it is not an official 1-30 minute song."""
+    vid = (it or {}).get("videoId") or ""
+    if not re.fullmatch(r"[\w-]{11}", vid) or it.get("isAvailable") is False:
+        return None
+    vt = it.get("videoType")
+    if vt and vt not in _OFFICIAL_TYPES:  # user uploads / podcasts / episodes are not official songs
+        return None
+    title = (it.get("title") or "").strip()
+    artists = [a for a in (it.get("artists") or []) if a.get("name")]
+    if not title or not artists or _BAD.search(title):
+        return None
+    d = _seconds(it)
+    if d < MIN_SECONDS or d > config.BULK_MAX_SECONDS:
+        return None
+    y = year or int(str(it.get("year") or 0)[:4] or 0) or 0
+    th = thumb or ((it.get("thumbnails") or [{}])[-1].get("url") or "")
+    return {"id": vid, "t": title[:120], "a": ", ".join(a["name"] for a in artists)[:80], "d": d, "y": y,
+            "th": th[:160], "al": (((it.get("album") or {}).get("name") if isinstance(it.get("album"), dict) else None) or album or "")[:60]}
+
+
+_ENQ = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+if redis.call('SADD', KEYS[2], ARGV[2]) == 0 then return 2 end
+local s = redis.call('INCR', KEYS[4])
+redis.call('ZADD', KEYS[3], tonumber(ARGV[3]) * 100000000 + s, ARGV[4])
+return 1
+"""
+_CLAIM = """
+local r = redis.call('ZPOPMIN', KEYS[1])
+if #r == 0 then return false end
+local id = string.match(r[1], '^{"id":"([^"]+)"')
+redis.call('HSET', KEYS[2], id, ARGV[1] .. '|' .. r[1])
+return r[1]
+"""
+
+
+def _member(rec: dict) -> str:
+    out = {"id": rec["id"]}
+    out.update({k: v for k, v in rec.items() if k != "id"})
+    return json.dumps(out, separators=(",", ":"), ensure_ascii=False)
+
+
+def _prio(rec: dict) -> int:
+    y = int(rec.get("y") or 0)
+    return 2100 - (y if 1900 < y <= 2100 else 1900)  # newest year first; unknown year last
+
+
+async def enqueue(rec: dict) -> int:
+    """1 = queued, 0 = video id already known, 2 = same song (title + artist) already known. One atomic step."""
+    return int(await rstore.evalsha_cached(_ENQ, [SEEN, SEEN_A, QUEUE, SEQ],
+                                           [rec["id"], song_hash(rec["t"], rec["a"]), _prio(rec), _member(rec)]))
+
+
+async def claim(worker: str = WORKER) -> dict | None:
+    m = await rstore.evalsha_cached(_CLAIM, [QUEUE, WORK], [f"{int(time.time())}"])
+    if not m:
+        return None
+    return json.loads(rstore.s(m))
+
+
+async def finish(rec: dict, outcome: str):
+    """outcome: stored | skipped | failed (requeued up to MAX_TRIES times, then dropped)."""
+    await rstore.call("HDEL", WORK, rec["id"])
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    if outcome == "failed":
+        n = int(await rstore.call("HINCRBY", TRIES, rec["id"], 1))
+        if n < MAX_TRIES:
+            seq = int(await rstore.call("INCR", SEQ))
+            await rstore.call("ZADD", QUEUE, (_prio(rec) + 1) * 100000000 + seq, _member(rec))  # behind the fresh songs
+            return
+        await rstore.call("HINCRBY", STAT, "gave_up", 1)
+        return
+    await rstore.pipeline([["HINCRBY", STAT, outcome, 1], ["HINCRBY", f"{STAT}:{day}", outcome, 1], ["HINCRBY", f"{STAT}:w:{WORKER}", outcome, 1],
+                           ["EXPIRE", f"{STAT}:{day}", 40 * 86400]])
+
+
+async def reap():
+    """Songs a machine took but never finished (it crashed / was switched off) go back to the queue."""
+    now = time.time()
+    flat = await rstore.call("HGETALL", WORK) or []
+    for i in range(0, len(flat), 2):
+        val = rstore.s(flat[i + 1])
+        ts, _, member = val.partition("|")
+        if ts.isdigit() and now - int(ts) > STALE:
+            rec = json.loads(member)
+            seq = int(await rstore.call("INCR", SEQ))
+            await rstore.pipeline([["HDEL", WORK, rec["id"]], ["ZADD", QUEUE, _prio(rec) * 100000000 + seq, member]])
+
+
+async def seed_from_vault() -> int:
+    """Main bot: tell Redis about every song already in the vault, so the workers never repeat them."""
+    from database import vault as db
+
+    rows = await db.all_titles()
+    n = 0
+    for i in range(0, len(rows), 400):
+        cmds = []
+        for key, title, artist in rows[i:i + 400]:
+            if key.startswith("yt:"):
+                cmds.append(["SADD", SEEN, key[3:]])
+            cmds.append(["SADD", SEEN_A, song_hash(title, artist)])
+        if cmds:
+            await rstore.pipeline(cmds)
+        n += len(rows[i:i + 400])
+    await rstore.call("SET", SEED_DONE, str(int(time.time())))
+    return n
+
+
+async def mark_seen(key: str, title: str, artist: str):
+    """Called for every song the vault stores (any flow), so the bulk queue never offers it again."""
+    try:
+        cmds = [["SADD", SEEN_A, song_hash(title, artist)]]
+        if key.startswith("yt:"):
+            cmds.append(["SADD", SEEN, key[3:]])
+        await rstore.pipeline(cmds, timeout=8)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------------------------------------------ consumer
+def _delete_later(path: str, delay: float = 5.0):
+    """The downloaded file is removed from this server 5 seconds after the song is safely in the vault."""
+    async def _go():
+        await asyncio.sleep(delay)
+        try:
+            if path and not path.startswith("http") and os.path.abspath(path).startswith(os.path.abspath(config.CACHE_DIR)):
+                os.remove(path)
+        except OSError:
+            pass
+    asyncio.ensure_future(_go())
+
+
+async def process(rec: dict, fetch=None, store=None) -> tuple[str, str]:
+    """(outcome, note). fetch / store are replaceable for tests."""
+    from services.models import Track
+
+    if not (MIN_SECONDS <= int(rec.get("d") or 0) <= config.BULK_MAX_SECONDS):
+        return "skipped", "length outside 1-30 minutes"
+    track = Track(title=f"{rec['a']} - {rec['t']}", url=f"https://www.youtube.com/watch?v={rec['id']}", duration=int(rec["d"]),
+                  thumbnail=rec.get("th") or "", source="youtube")
+    track.ytdlp_only = True  # the official YouTube recording, never a JioSaavn look-alike
+    try:
+        track.channel = rec["a"]
+    except Exception:  # noqa: BLE001
+        pass
+    if fetch is None:
+        from services import aaru, audio_provider
+
+        async def fetch(t):
+            src = await aaru.fetch(rec["id"]) if aaru.usable() else None
+            return src or await audio_provider._get_source(t)
+    if store is None:
+        from services import vault
+
+        async def store(key, t, src):
+            return await vault.store(key, t, src, nice=True, bulk=True)
+    src = await fetch(track)
+    if not src:
+        return "failed", track.error or "no audio source"
+    key = "yt:" + rec["id"]
+    try:
+        out = await store(key, track, src)
+    finally:
+        _delete_later(src)
+    if out is None:
+        return "skipped", "another machine / the index already has it"
+    return "stored", f"{rec['a']} - {rec['t']}"[:60]
+
+
+async def consume(idx: int = 0):
+    """One download thread. Start several per machine (WORKER_THREADS)."""
+    await asyncio.sleep(3 + idx * 2)
+    last_cfg, on = 0.0, True
+    while True:
+        pause = 20.0
+        try:
+            if time.time() - last_cfg > 20:
+                on, last_cfg = await rstore.cfg_get("on", "1") == "1", time.time()
+            if on:
+                if idx == 0 and random.random() < 0.05:
+                    await reap()
+                rec = await claim()
+                if rec:
+                    status["now"] = f"{rec['a']} - {rec['t']}"[:60]
+                    outcome, note = await process(rec)
+                    await finish(rec, outcome)
+                    status[{"stored": "stored", "skipped": "skipped"}.get(outcome, "failed")] += 1
+                    if outcome == "failed":
+                        status["last_error"] = note[:100]
+                    log.info("bulk %s: %s", outcome, note)
+                    pause = float(await rstore.cfg_get("pace", "4")) * (0.7 + 0.6 * random.random())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            status["last_error"] = f"{type(e).__name__}: {str(e)[:80]}"
+            log.info("bulk consumer: %s", status["last_error"])
+            pause = 30
+        await asyncio.sleep(pause)
+
+
+# ------------------------------------------------------------------------------------------------ crawler
+SEED_QUERIES = tuple(f"{lang} {kind}" for lang in ("Bollywood", "Hindi", "Punjabi", "Haryanvi", "Bhojpuri", "Rajasthani", "Gujarati", "Marathi",
+                                                  "Bengali", "Tamil", "Telugu", "Kannada", "Malayalam", "English pop", "K-pop", "Latin")
+                     for kind in ("singer", "band", "rapper", "composer", "playback singer"))
+
+
+def album_ids(artist: dict) -> list[str]:
+    """Album and single browse ids of an artist page (get_artist)."""
+    out = []
+    for sec in ("albums", "singles"):
+        for a in ((artist or {}).get(sec) or {}).get("results") or []:
+            if a.get("browseId"):
+                out.append(a["browseId"])
+    return out
+
+
+def artist_ids_of(tracks: list[dict]) -> list[str]:
+    return [a["id"] for t in tracks for a in (t.get("artists") or []) if a.get("id")]
+
+
+def album_records(album: dict) -> list[dict]:
+    year = int(str((album or {}).get("year") or 0)[:4] or 0)
+    thumb = ((album.get("thumbnails") or [{}])[-1].get("url") or "") if album else ""
+    out = []
+    for t in (album or {}).get("tracks") or []:
+        r = parse_track(t, year=year, thumb=thumb, album=album.get("title") or "")
+        if r:
+            out.append(r)
+    return out
+
+
+async def _ytm(fn: str, *a, **kw):
+    from services import music_search
+
+    client = music_search.ytm_client()
+    return await asyncio.wait_for(asyncio.to_thread(getattr(client, fn), *a, **kw), 45)
+
+
+async def crawl_step(ytm=None, gap: float = 1.5) -> str:
+    """One artist (or one seed search). Returns a short note. ytm(fn, *a, **kw) is replaceable for tests."""
+    ytm = ytm or _ytm
+    aid = rstore.s(await rstore.call("LPOP", ARTISTS))
+    if not aid:
+        q = random.choice(SEED_QUERIES)
+        found = await ytm("search", q, filter="artists", limit=30)
+        new = 0
+        for it in found or []:
+            bid = it.get("browseId")
+            if bid and int(await rstore.call("SADD", ARTIST_SEEN, bid)):
+                await rstore.call("RPUSH", ARTISTS, bid)
+                new += 1
+        return f"seed {q!r}: {new} new artists"
+    artist = await ytm("get_artist", aid)
+    albums = album_ids(artist)
+    for sec in ("albums", "singles"):  # the page only shows a few: ask for the full lists
+        s = (artist or {}).get(sec) or {}
+        if s.get("browseId") and s.get("params"):
+            try:
+                albums += [a["browseId"] for a in await ytm("get_artist_albums", s["browseId"], s["params"]) if a.get("browseId")]
+            except Exception:  # noqa: BLE001
+                pass
+    queued = dup = 0
+    for bid in dict.fromkeys(albums):
+        if not int(await rstore.call("SADD", ALBUM_SEEN, bid)):
+            continue
+        album = await ytm("get_album", bid)
+        for rec in album_records(album):
+            r = await enqueue(rec)
+            queued += r == 1
+            dup += r != 1
+        for a in artist_ids_of((album or {}).get("tracks") or []):  # collaborators: the crawl keeps growing by itself
+            if int(await rstore.call("SADD", ARTIST_SEEN, a)):
+                await rstore.call("RPUSH", ARTISTS, a)
+        await asyncio.sleep(gap)
+    status["crawled_artists"] += 1
+    return f"artist {(artist or {}).get('name', aid)}: {queued} queued, {dup} already known"
+
+
+async def crawl_loop():
+    """Only ONE machine crawls at a time: whoever holds the Redis lock."""
+    me = f"{WORKER}:{os.getpid()}"
+    while True:
+        pause = 30.0
+        try:
+            if await rstore.cfg_get("crawl", "1") == "1":
+                got = await rstore.call("SET", CRAWL_LOCK, me, "NX", "EX", 120)
+                if got is None and rstore.s(await rstore.call("GET", CRAWL_LOCK)) == me:
+                    await rstore.call("EXPIRE", CRAWL_LOCK, 120)
+                    got = "OK"
+                if got:
+                    if int(await rstore.call("ZCARD", QUEUE)) > QUEUE_HIGH:
+                        status["crawl_note"] = "resting: enough songs are waiting"
+                        pause = 60
+                    else:
+                        status["crawl_note"] = await crawl_step()
+                        log.info("crawl: %s", status["crawl_note"])
+                        pause = float(await rstore.cfg_get("crawl_pace", "3")) * (0.7 + 0.6 * random.random())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            status["crawl_note"] = f"error: {type(e).__name__}: {str(e)[:80]}"
+            log.info("crawler: %s", status["crawl_note"])
+            pause = 90
+        await asyncio.sleep(pause)
+
+
+# ------------------------------------------------------------------------------------------------ main bot: mail-box -> SQLite
+async def push_mailbox(rec: dict):
+    await rstore.call("XADD", MAILBOX, "MAXLEN", "~", MAILBOX_MAX, "*", "j", json.dumps(rec, separators=(",", ":"), ensure_ascii=False))
+
+
+async def ingest_once(last_id: str, put=None, limit: int = 500) -> tuple[str, int]:
+    put = put or _put_local
+    r = await rstore.call("XREAD", "COUNT", limit, "STREAMS", MAILBOX, last_id)
+    n = 0
+    for _stream, entries in r or []:
+        for eid, fields in entries:
+            kv = {rstore.s(fields[i]): fields[i + 1] for i in range(0, len(fields), 2)}
+            try:
+                await put(json.loads(rstore.s(kv.get("j"))))
+            except Exception as e:  # noqa: BLE001
+                log.info("mailbox record skipped: %s", type(e).__name__)
+            last_id, n = rstore.s(eid), n + 1
+    return last_id, n
+
+
+async def _put_local(rec: dict):
+    from database import vault as db
+
+    from services import vault
+
+    if not await db.get_local(rec["key"]):
+        await db.put(rec, mirror=False)
+        ak = vault.alias_key(rec.get("full_title") or rec.get("title") or "")  # the same song under another source's key
+        if ak and not await db.get_local(ak):
+            await db.put({**rec, "key": ak}, mirror=False)
+
+
+async def ingest_loop():
+    from database import credentials as cred
+
+    last = (await cred.get_kv("nx_mailbox_last")) or "0-0"
+    while True:
+        pause = 15.0
+        try:
+            while True:
+                last, n = await ingest_once(last)
+                if n:
+                    await cred.set_kv("nx_mailbox_last", last)
+                if n < 500:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("mailbox: %s", type(e).__name__)
+            pause = 60
+        await asyncio.sleep(pause)
+
+
+# ------------------------------------------------------------------------------------------------ shared settings
+async def push_nodes():
+    """Main bot: the AaruAPI / YouTube-API nodes you added become known to every worker (through Redis)."""
+    from services import aaru, ytapi
+
+    await rstore.cfg_set("aaru_nodes", aaru.dump_extra())
+    await rstore.cfg_set("ytapi_nodes", json.dumps(ytapi.EXTRA))
+
+
+async def pull_nodes_loop():
+    """Worker: pick up the shared nodes (so it can use your AaruAPI / YT API instead of being blocked by YouTube)."""
+    from services import aaru, ytapi
+
+    while True:
+        try:
+            aaru.load_extra(await rstore.cfg_get("aaru_nodes", "[]"))
+            ytapi.load_extra(await rstore.cfg_get("ytapi_nodes", "[]"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.info("shared nodes not read: %s", type(e).__name__)
+        await asyncio.sleep(120)
+
+
+# ------------------------------------------------------------------------------------------------ owner report
+async def report() -> str:
+    d = await rstore.diagnostics()
+    if not d.get("ok"):
+        return f"❌ Redis not reachable: {d.get('error', 'not configured (REDIS_URL)')}"
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    q, seen, work, arts, albs, mail = [int(await rstore.call(c, k)) for c, k in (("ZCARD", QUEUE), ("SCARD", SEEN), ("HLEN", WORK), ("LLEN", ARTISTS),
+                                                                                  ("SCARD", ALBUM_SEEN), ("XLEN", MAILBOX))]
+    st = {rstore.s(k): rstore.s(v) for k, v in zip(*[iter(await rstore.call("HGETALL", STAT) or [])] * 2)}
+    td = {rstore.s(k): rstore.s(v) for k, v in zip(*[iter(await rstore.call("HGETALL", f"{STAT}:{day}") or [])] * 2)}
+    on, crawl = await rstore.cfg_get("on", "1") == "1", await rstore.cfg_get("crawl", "1") == "1"
+    return (f"📚 BULK CATALOGUE (goal 2,000,000 official songs)\n"
+            f"Downloading: {'ON' if on else 'OFF'} · crawler: {'ON' if crawl else 'OFF'}\n"
+            f"Stored: {st.get('stored', '0')} (today {td.get('stored', '0')}) · gave up: {st.get('gave_up', '0')} · skipped: {st.get('skipped', '0')}\n"
+            f"Waiting in the queue: {q} · being downloaded now: {work}\n"
+            f"Songs known (never repeated): {seen}\n"
+            f"Crawler: {arts} artists waiting · {albs} albums read\n"
+            f"Mail-box for the main bot: {mail} · Redis memory {d.get('memory', '?')} · {d.get('ping_ms', '?')} ms")
+
+
+def start_worker(threads: int = 1):
+    """Worker machine: download threads, plus a crawler (only one machine holds the crawl lock at a time)."""
+    tasks = [asyncio.ensure_future(consume(i)) for i in range(max(1, threads))]
+    tasks.append(asyncio.ensure_future(crawl_loop()))
+    tasks.append(asyncio.ensure_future(pull_nodes_loop()))
+    return tasks
