@@ -27,7 +27,6 @@ bot = Client(
 
 from services.helpers import tg_proxy_dict  # noqa: E402
 
-from services import proxy_manager  # noqa: E402
 
 _main_proxy = (proxy_manager.normalize(config.HELPER_PROXIES[0])
                if config.HELPER_PROXIES and config.HELPER_PROXIES[0] != "-" else None)
