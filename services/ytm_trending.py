@@ -302,7 +302,7 @@ async def _ytm_call(fn_name: str, *args, **kwargs):
 
 
 # ---------------------------------------------------------------- year-by-year sweep
-SWEEP_LANGS = ("Bollywood Hindi", "Punjabi", "Haryanvi")
+SWEEP_LANGS = ("Bollywood Hindi", "Punjabi", "Haryanvi", "Bhojpuri")
 SWEEP_EVERGREEN = ("evergreen Bollywood romantic", "90s evergreen Hindi", "80s old Hindi classic songs", "70s golden era Hindi songs",
                    "60s old Hindi songs", "Kishore Kumar hits", "Lata Mangeshkar hits", "Mohammed Rafi hits", "Udit Narayan Alka Yagnik hits",
                    "Kumar Sanu hits", "Punjabi evergreen hits", "Haryanvi evergreen hits", "Bhojpuri evergreen hits", "Rajasthani songs",

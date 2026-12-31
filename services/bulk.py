@@ -196,7 +196,8 @@ def _delete_later(path: str, delay: float = 5.0):
     asyncio.ensure_future(_go())
 
 
-ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi"}, 2: {"punjabi", "haryanvi", "hindi"}, 3: {"english"}}
+TOP_PER_ARTIST = 20  # global hits phase: this many songs per international artist
+ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi"}, 2: {"punjabi", "haryanvi", "bhojpuri", "hindi"}, 3: {"english"}}
 
 
 async def _language(rec: dict) -> "str | None":
@@ -303,7 +304,7 @@ PHASES = {
     + ("90s Bollywood singer", "80s Bollywood singer", "old Hindi playback singer", "new Bollywood singer 2025", "Bollywood female singer",
        "Bollywood male singer", "Hindi indie artist", "Hindi pop singer", "Kishore Kumar", "Lata Mangeshkar", "Mohammed Rafi", "Arijit Singh",
        "Udit Narayan", "Kumar Sanu", "Alka Yagnik", "Sonu Nigam", "Shreya Ghoshal", "Pritam", "A. R. Rahman"),
-    2: tuple(f"{lang} {k}" for lang in ("Punjabi", "Haryanvi") for k in ("singer", "rapper", "band", "folk singer", "music producer")),
+    2: tuple(f"{lang} {k}" for lang in ("Punjabi", "Haryanvi", "Bhojpuri") for k in ("singer", "rapper", "band", "folk singer", "music producer")),
     3: ("Michael Jackson", "Queen", "The Beatles", "Ed Sheeran", "Taylor Swift", "Eminem", "Rihanna", "Coldplay", "Bruno Mars", "The Weeknd",
         "Adele", "Drake", "Justin Bieber", "Beyonce", "Lady Gaga", "Katy Perry", "Maroon 5", "Imagine Dragons", "Dua Lipa", "Billie Eilish",
         "Linkin Park", "Backstreet Boys", "Whitney Houston", "Madonna", "Elton John", "ABBA", "Shakira", "Post Malone", "Ariana Grande",
@@ -376,6 +377,23 @@ async def crawl_step(ytm=None, gap: float = 1.5) -> str:
                     return f"seed phase {ph} {q!r}: {new} new artists"
         return "all seed searches done; waiting for new collaborators"
     artist = await ytm("get_artist", aid)
+    if phase == 3:  # global hits: only the artist's TOP songs (the search result order is YouTube Music's popularity order), not the whole catalogue
+        found = await ytm("search", (artist or {}).get("name") or aid, filter="songs", limit=TOP_PER_ARTIST + 10)
+        queued = dup = 0
+        for it in found or []:
+            if not any(x.get("id") == aid for x in it.get("artists") or []):
+                continue  # a song of somebody else that only mentions the name
+            rec = parse_track(it)
+            if not rec:
+                continue
+            rec["p"] = 3
+            r = await enqueue(rec)
+            queued += r == 1
+            dup += r != 1
+            if queued + dup >= TOP_PER_ARTIST:
+                break
+        status["crawled_artists"] += 1
+        return f"phase 3 artist {(artist or {}).get('name', aid)}: top songs {queued} queued, {dup} already known"
     albums = album_ids(artist)
     for sec in ("albums", "singles"):  # the page only shows a few: ask for the full lists
         s = (artist or {}).get(sec) or {}
@@ -530,7 +548,7 @@ async def report() -> str:
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
             f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
-            f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi → 3 global all-time hits; other languages only when a user asks)\n"
+            f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi+Bhojpuri → 3 global all-time hits; other languages only when a user asks)\n"
             f"Mail-box for the main bot: {mail} · Redis memory {d.get('memory', '?')} · {d.get('ping_ms', '?')} ms")
 
 
