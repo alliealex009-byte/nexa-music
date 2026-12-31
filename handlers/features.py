@@ -614,8 +614,8 @@ async def trending_cmd(client, message):
         word = a[1] if len(a) > 1 else ""
         modes = {"on": "both", "both": "both", "main": "main", "worker": "worker", "off": "off"}
         if word not in modes:
-            return await message.reply_text("/trending vault both | worker | main | off\nboth = the main bot AND the second VPS download songs "
-                                            "together (twice as fast); worker = only the second VPS (lightest for this server); main = only this bot.")
+            return await message.reply_text("/trending vault worker | both | main | off\nworker = only the worker servers save the collected songs "
+                                            "(default: the main server just plays for users); both = the main bot helps too; main = only this bot.")
         yt.Settings.vault_save = modes[word] != "off"
         await cred.set_kv("ytm_vault", "1" if yt.Settings.vault_save else "0")
         if not config.MONGO_URL:
