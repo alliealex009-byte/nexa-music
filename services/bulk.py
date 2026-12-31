@@ -106,7 +106,7 @@ def _member(rec: dict) -> str:
 
 
 def _prio(rec: dict) -> int:
-    """Language phase first (1 Hindi/Bollywood, 2 Punjabi + Haryanvi, 3 other Indian, 4 the rest), then newest year first."""
+    """Phase first (1 Hindi/Bollywood, 2 Punjabi + Haryanvi, 3 global hits), then newest year first. Other languages are never bulk-downloaded."""
     y = int(rec.get("y") or 0)
     return int(rec.get("p") or 3) * 1000 + 2100 - (y if 1900 < y <= 2100 else 1900)
 
@@ -196,14 +196,46 @@ def _delete_later(path: str, delay: float = 5.0):
     asyncio.ensure_future(_go())
 
 
-async def process(rec: dict, fetch=None, store=None) -> tuple[str, str]:
-    """(outcome, note). fetch / store are replaceable for tests."""
+ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi"}, 2: {"punjabi", "haryanvi", "hindi"}, 3: {"english"}}
+
+
+async def _language(rec: dict) -> "str | None":
+    """The song's language according to JioSaavn: '' when it has no matching entry, None when JioSaavn could not be asked. Used to keep
+    Odia / Kannada / Tamil ... songs of Bollywood singers out of the bulk download (they are only downloaded when a user asks)."""
+    from services import audio_provider, saavn
+
+    try:
+        found, answered = await saavn.search_checked(f"{rec['t']} {rec['a'].split(',')[0]}", 5)
+    except Exception:  # noqa: BLE001
+        return None
+    if not answered:
+        return None
+    for f in found:
+        gap = abs(f.duration - int(rec.get("d") or 0)) if f.duration and rec.get("d") else 0
+        if gap <= 25 and audio_provider._title_match(rec["t"], f.title, close_length=gap <= 8):
+            return (getattr(f, "language", "") or "").strip().lower()
+    return ""
+
+
+async def process(rec: dict, fetch=None, store=None, lang_fn=None) -> tuple[str, str]:
+    """(outcome, note). fetch / store / lang_fn are replaceable for tests."""
     from services.models import Track
 
     if not (MIN_SECONDS <= int(rec.get("d") or 0) <= config.BULK_MAX_SECONDS):
         return "skipped", "length outside 1-30 minutes"
     track = Track(title=f"{rec['a']} - {rec['t']}", url=f"https://www.youtube.com/watch?v={rec['id']}", duration=int(rec["d"]),
                   thumbnail=rec.get("th") or "", source="youtube")
+    if lang_fn is None and fetch is None:
+        lang_fn = _language
+    if lang_fn:
+        lang = await lang_fn(rec)
+        ph = int(rec.get("p") or 1)
+        if lang is None:
+            return "failed", "language check unavailable (JioSaavn); will retry"
+        if lang and lang not in ALLOWED_LANGS.get(ph, ALLOWED_LANGS[1]):
+            return "skipped", f"language {lang}: only downloaded when a user asks"
+        if not lang and ph in (1, 2):
+            return "skipped", "cannot confirm it is Hindi / Punjabi / Haryanvi: only downloaded when a user asks"
     track.ytdlp_only = True  # the official YouTube recording, never a JioSaavn look-alike
     try:
         track.channel = rec["a"]
@@ -272,8 +304,11 @@ PHASES = {
        "Bollywood male singer", "Hindi indie artist", "Hindi pop singer", "Kishore Kumar", "Lata Mangeshkar", "Mohammed Rafi", "Arijit Singh",
        "Udit Narayan", "Kumar Sanu", "Alka Yagnik", "Sonu Nigam", "Shreya Ghoshal", "Pritam", "A. R. Rahman"),
     2: tuple(f"{lang} {k}" for lang in ("Punjabi", "Haryanvi") for k in ("singer", "rapper", "band", "folk singer", "music producer")),
-    3: tuple(f"{lang} {k}" for lang in ("Bhojpuri", "Rajasthani", "Gujarati", "Marathi") for k in ("singer", "band", "folk singer")),
-    4: tuple(f"{lang} {k}" for lang in ("Bengali", "Tamil", "Telugu", "Kannada", "Malayalam", "English pop", "K-pop", "Latin") for k in ("singer", "band")),
+    3: ("Michael Jackson", "Queen", "The Beatles", "Ed Sheeran", "Taylor Swift", "Eminem", "Rihanna", "Coldplay", "Bruno Mars", "The Weeknd",
+        "Adele", "Drake", "Justin Bieber", "Beyonce", "Lady Gaga", "Katy Perry", "Maroon 5", "Imagine Dragons", "Dua Lipa", "Billie Eilish",
+        "Linkin Park", "Backstreet Boys", "Whitney Houston", "Madonna", "Elton John", "ABBA", "Shakira", "Post Malone", "Ariana Grande",
+        "Charlie Puth", "Sia", "OneRepublic", "Pink Floyd", "Guns N' Roses", "Nirvana", "Oasis", "Avicii", "Calvin Harris", "David Guetta",
+        "Bob Marley"),  # global all-time hits: the big international artists only
 }
 SEEDQ = P + "seedq"
 SEED_QUERIES = tuple(q for qs in PHASES.values() for q in qs)
@@ -359,7 +394,7 @@ async def crawl_step(ytm=None, gap: float = 1.5) -> str:
             r = await enqueue(rec)
             queued += r == 1
             dup += r != 1
-        for a in artist_ids_of((album or {}).get("tracks") or []):  # collaborators join the same phase: the crawl keeps growing by itself
+        for a in ([] if phase == 3 else artist_ids_of((album or {}).get("tracks") or [])):  # collaborators join the same phase (not for global hits)
             if int(await rstore.call("SADD", ARTIST_SEEN, a)):
                 await rstore.call("RPUSH", artists_key(phase), a)
         await asyncio.sleep(gap)
@@ -495,7 +530,7 @@ async def report() -> str:
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
             f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
-            f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi → 3 Bhojpuri/Rajasthani/Gujarati/Marathi → 4 the rest)\n"
+            f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi → 3 global all-time hits; other languages only when a user asks)\n"
             f"Mail-box for the main bot: {mail} · Redis memory {d.get('memory', '?')} · {d.get('ping_ms', '?')} ms")
 
 
