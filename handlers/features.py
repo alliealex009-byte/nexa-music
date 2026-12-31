@@ -420,7 +420,7 @@ async def bulk_cmd(client, message):
         elif a[:1] == ["crawl"] and a[1:2] in (["on"], ["off"]):
             await rstore.cfg_set("crawl", "1" if a[1] == "on" else "0")
         elif a[:1] == ["pace"] and len(a) == 2 and a[1].replace(".", "", 1).isdigit():
-            await rstore.cfg_set("pace", str(max(0.5, min(float(a[1]), 120))))
+            await rstore.cfg_set("pace", str(max(0.0, min(float(a[1]), 120))))
         elif a[:1] == ["seed"]:
             n = await bulk.seed_from_vault()
             return await message.reply_text(f"🌱 Told the workers about {n} songs already in the vault: they will never download them again.")
