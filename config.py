@@ -49,16 +49,12 @@ HELPER_BRANDING = _bool("HELPER_BRANDING", False)  # name helpers "<BOT_NAME> 1,
 
 # --- MongoDB (free Atlas M0 is fine): snapshots of the bot's data so it survives a VPS rebuild
 MONGO_URL = _str("MONGO_URL")
-REDIS_URL = _str("REDIS_URL")  # shared queue / de-duplication for the main bot and every worker (redis://:password@host:6379/0)
-AARU_URL = _str("AARU_URL")  # optional: your AaruAPI (fast downloads); more nodes can be added with /aaru
-AARU_KEY = _str("AARU_KEY")
-BULK_MAX_SECONDS = _int("BULK_MAX_SECONDS", 1800)  # bulk catalogue: songs up to 30 minutes
 MONGO_DB = _str("MONGO_DB") or "ria_music"
 BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "7.13"
+VERSION = "7.11"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")

@@ -105,9 +105,6 @@ async def main():
     config.YTAPI_ADMIN = (await _cred.get_kv("ytapi_admin")) or config.YTAPI_ADMIN
     from services import ytapi as _ytapi
     _ytapi.load_extra(await _cred.get_kv("ytapi_nodes") or "[]")
-    from services import aaru as _aaru
-
-    _aaru.load_extra(await _cred.get_kv("aaru_nodes") or "[]")
     _yb = await _cred.get_kv("yt_cookies_backup")
     if _yb in ("0", "1"):
         config.YT_COOKIES_BACKUP = _yb == "1"
@@ -185,14 +182,6 @@ async def main():
     vault_filler.start()
     from services import ytm_trending as _ytm_trending
     await _ytm_trending.load_settings()
-    from services import bulk as _bulk, rstore as _rstore
-
-    if _rstore.enabled():  # shared queue: the workers' finished songs arrive here, and the nodes you add reach every worker
-        try:
-            await _bulk.push_nodes()
-        except Exception as e:  # noqa: BLE001
-            log.warning("Redis not reachable at start: %s", e)
-        asyncio.ensure_future(_bulk.ingest_loop())
     from services import vault as _vault
     asyncio.get_event_loop().create_task(_vault.sync_loop())
     asyncio.get_event_loop().create_task(_dj_housekeeping())
@@ -217,9 +206,6 @@ async def main():
     for h in player.helpers():
         await h.client.stop()
     await mongo_backup.close_runtime_client()  # the one shared MongoDB client, closed cleanly
-    from services import rstore as _rs
-
-    await _rs.close()
 
 
 async def _dj_housekeeping():
