@@ -17,7 +17,7 @@ import urllib.request
 
 import config
 from database import vault as db
-from services import botapi
+from services import botapi, rstore
 from services.models import Track
 
 log = logging.getLogger("vault")
@@ -372,12 +372,14 @@ def _caption(title: str, artist: str, full_title: str, channel: str, views: int,
 
 def _bitrate(seconds: int) -> str:
     """Long recordings get a lower bitrate so a 90-minute mix stays a sensible size."""
-    if seconds <= 900:
-        return config.VAULT_BITRATE
-    return "128k" if seconds <= 2400 else "96k"
+    rate = config.VAULT_BITRATE if seconds <= 900 else ("128k" if seconds <= 2400 else "96k")
+    if config.WORKER_MODE and seconds > 0:  # a worker's upload must stay under the 19 MB the bot HTTP API takes: a 30-minute song gets ~80 kbps
+        fit = int(18.5 * 1048576 * 8 / seconds / 1000)
+        rate = f"{min(int(rate[:-1]), max(48, fit))}k"
+    return rate
 
 
-async def _store_inner(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
+async def _store_inner(key: str, track: Track, src: str, nice: bool = False, bulk: bool = False) -> dict | None:
     full_title = html.unescape(track.title or "")
     title, artist = split_title(full_title)
     artist = html.unescape(artist)
@@ -414,7 +416,13 @@ async def _store_inner(key: str, track: Track, src: str, nice: bool = False) -> 
                "artist": artist, "duration": int(track.duration or 0), "size": size,
                "source": track.source, "thumb": cover_url or track.thumbnail or "", "bot": BOT_ID,
                "full_title": full_title[:300], "channel": channel[:120], "views": views}
-        await db.put(rec)
+        if bulk and rstore.enabled():  # millions of songs: NOT into Atlas; the main bot reads them from the Redis mail-box
+            await db.put(rec, mirror=False)
+            from services import bulk as _bulk
+
+            await _bulk.push_mailbox(rec)
+        else:
+            await db.put(rec)
         for q in _pending_q.pop(key, ()):  # typed requests that were answered with this song: next time, no search
             try:
                 await db.query_put(q, key)
@@ -422,10 +430,15 @@ async def _store_inner(key: str, track: Track, src: str, nice: bool = False) -> 
                 pass
         ak = alias_key(track.title)  # the same song under another source's key
         if ak and not await db.get(ak):
-            await db.put({**rec, "key": ak})
-        # the converted file is also what we keep in the cache: next play on this VPS needs no download at all
-        os.makedirs(config.CACHE_DIR, exist_ok=True)
-        shutil.copyfile(out, _path(sid))
+            await db.put({**rec, "key": ak}, mirror=not (bulk and rstore.enabled()))
+        if rstore.enabled():  # every flow tells the shared "already have it" list
+            from services import bulk as _bulk
+
+            asyncio.ensure_future(_bulk.mark_seen(key, title, artist))
+        if not config.WORKER_MODE:  # a worker keeps nothing: the song is in the channel, the file leaves this server
+            # the converted file is also what we keep in the cache: next play on this VPS needs no download at all
+            os.makedirs(config.CACHE_DIR, exist_ok=True)
+            shutil.copyfile(out, _path(sid))
         status["stored"] += 1
         return rec
     finally:
@@ -438,6 +451,11 @@ LOCK_STALE = 1200  # a claim older than 20 minutes belongs to a machine that die
 
 async def _claim(name: str) -> bool:
     """One machine at a time per song: the main bot and every worker share MongoDB, so a unique id there is the lock."""
+    if rstore.enabled():  # Redis does this in one atomic step and keeps Atlas free
+        try:
+            return (await rstore.call("SET", "nx:lock:" + name, BOT_ID, "NX", "EX", LOCK_STALE)) is not None
+        except Exception:  # noqa: BLE001
+            return True
     if not config.MONGO_URL:
         return True
     try:
@@ -457,6 +475,12 @@ async def _claim(name: str) -> bool:
 
 
 async def _release(name: str):
+    if rstore.enabled():
+        try:
+            await rstore.call("DEL", "nx:lock:" + name)
+        except Exception:  # noqa: BLE001
+            pass
+        return
     if not config.MONGO_URL:
         return
     try:
@@ -467,7 +491,7 @@ async def _release(name: str):
         pass
 
 
-async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | None:
+async def store(key: str, track: Track, src: str, nice: bool = False, bulk: bool = False) -> dict | None:
     """Store a song once. Two tasks here, or two machines, can never upload the same song at the same moment (that made the
     duplicates in the vault channel): a lock per song name, then a second look at the index inside it."""
     name = alias_key(track.title) or key
@@ -480,7 +504,7 @@ async def store(key: str, track: Track, src: str, nice: bool = False) -> dict | 
                 log.info("vault: %s is being stored by another machine", key)
                 return None
             try:
-                return await _store_inner(key, track, src, nice)
+                return await _store_inner(key, track, src, nice, bulk)
             finally:
                 await _release(name)
         finally:
@@ -527,6 +551,54 @@ _pending_q: dict[str, set] = {}  # song key -> typed requests waiting for that s
 
 def _qkey(query: str) -> str:
     return " ".join(sorted(re.findall(r"\w+", (query or "").lower())))[:120]
+
+
+async def find_songs(words: list[str]) -> list[dict]:
+    """Stored songs whose title / artist contain ALL the words (any order), best known first."""
+    out = []
+    for key, title, artist in await db.all_titles():
+        hay = f"{title} {artist}".lower()
+        if all(w in hay for w in words):
+            rec = await db.get_local(key)
+            if rec:
+                out.append(rec)
+    out.sort(key=lambda r: (int(r.get("plays") or 0), int(r.get("views") or 0), int(r.get("created") or 0)), reverse=True)
+    return out
+
+
+async def remove_songs(recs: list[dict]) -> dict:
+    """Delete songs completely: the post in the vault channel, the saved file on this server, the list entry here and in MongoDB
+    (so the other servers stop finding it), and the memory of typed requests that pointed at it. Returns counts."""
+    posts = 0
+    for r in recs:
+        if r.get("message_id") and r.get("chat_id"):
+            try:
+                await botapi.call("deleteMessage", chat_id=r["chat_id"], message_id=r["message_id"])
+                posts += 1
+            except Exception as e:  # noqa: BLE001 (already gone / no right to delete)
+                log.info("vault post %s not deleted: %s", r.get("message_id"), type(e).__name__)
+        try:
+            os.remove(_path(r["song_id"]))
+        except (OSError, KeyError, TypeError):
+            pass
+    keys = [r["key"] for r in recs]
+    await db.forget_many(keys)
+    for k in keys:
+        try:
+            await db.query_forget_key(k)
+        except Exception:  # noqa: BLE001
+            pass
+    if config.MONGO_URL:  # trending songs deleted from the vault may be downloaded again (fresh, correct)
+        try:
+            from services import ytm_trending
+
+            c = (await ytm_trending.store()).coll
+            for k in keys:
+                if k.startswith("yt:"):
+                    await c.update_one({"video_id": k[3:]}, {"$set": {"vault_status": None, "vault_tries": 0}})
+        except Exception:  # noqa: BLE001
+            pass
+    return {"songs": len(keys), "posts": posts}
 
 
 async def forget_query(query: str) -> int:
