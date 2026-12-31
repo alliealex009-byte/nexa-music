@@ -41,7 +41,19 @@ API_HASH_IOS = os.getenv("API_HASH_IOS", "")
 HELPER_API_PLATFORM = os.getenv("HELPER_API_PLATFORM", "auto").strip().lower()  # auto | android | ios (new logins only)
 HELPER_USE_PROXY = _bool("HELPER_USE_PROXY", False)  # helper accounts connect through proxies only when this is on (owner-panel switch overrides)
 HELPER_REQUIRE_PROXY = _bool("HELPER_REQUIRE_PROXY", True)  # panel-added helpers need a free proxy
-YTDLP_USE_PROXY = _bool("YTDLP_USE_PROXY", False)  # proxies are for helper accounts only unless you turn this on
+YTDLP_USE_PROXY = _bool("YTDLP_USE_PROXY", True)  # route yt-dlp through rotational proxies when available
+HIDE_VPS_IP = _bool("HIDE_VPS_IP", True)  # never fall back to direct VPS IP when CF reverse proxy or proxies are configured
+STRICT_HIDE_VPS_IP = _bool("STRICT_HIDE_VPS_IP", False)  # if true, refuse scraping/yt-dlp completely if 0 proxies & 0 CF workers exist
+CF_PROXY_URLS = [u.strip().rstrip("/") for u in os.getenv("CF_PROXY_URLS", "").split(",") if u.strip()]
+CF_PROXY_SECRET = _str("CF_PROXY_SECRET")  # optional X-Proxy-Secret header for your Cloudflare Worker(s)
+SCRAPE_PROXIES = [p.strip() for p in re.split(r"[\s,]+", os.getenv("SCRAPE_PROXIES", "")) if p.strip()]
+YTDLP_PROXY_RETRIES = _int("YTDLP_PROXY_RETRIES", 4)  # rotational proxies tried per cookie slot
+DEFAULT_YTM_CHARTS_URLS = [
+    "https://charts.youtube.com/charts/TopSongs/in/weekly/20261217",
+    "https://charts.youtube.com/charts/TopSongs/in/",
+    "https://charts.youtube.com/charts/TopSongs/",
+]
+YTM_CHARTS_URLS = [u.strip() for u in os.getenv("YTM_CHARTS_URLS", "").split(",") if u.strip()] or list(DEFAULT_YTM_CHARTS_URLS)
 HELPER_START_GAP = _int("HELPER_START_GAP", 8)  # seconds between helper log-ins at startup
 HELPER_BIO = _str("HELPER_BIO") or "Always ads-free music 🎵"  # Telegram allows 70 characters
 HELPER_DP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "dp.jpg")

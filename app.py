@@ -176,6 +176,11 @@ async def main():
     await commands_menu.register()
     audio_provider.alert_hook = notify_problem
     proxy_manager.start(notify=notify_problem)
+    from services import scrape_proxy as _scrape_proxy
+    try:
+        await _scrape_proxy.refresh_sync_pool()
+    except Exception:  # noqa: BLE001
+        pass
     vc_monitor.start()
     mongo_backup.start()
     start_watchdog(bot)
