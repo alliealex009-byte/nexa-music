@@ -65,6 +65,8 @@ class Engine:
                 "remote_components": ["ejs:github"], "cachedir": os.path.join(self.data_dir, "ytdlp-cache")}
         if shutil.which("deno"):
             opts["js_runtimes"] = {"deno": {}}
+        if os.getenv("POT_BASE_URL"):  # optional PO-token provider
+            opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [os.getenv("POT_BASE_URL")]}}
         if proxy:
             opts["proxy"] = proxy
         if jar:
