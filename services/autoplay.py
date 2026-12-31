@@ -2,7 +2,7 @@
 import asyncio
 
 import config
-from services import music_search, queue_manager, saavn, taste
+from services import music_search, queue_manager, saavn, similar, taste
 from services.models import Track
 from utils.versions import same_song, song_key
 
@@ -138,10 +138,14 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
     except Exception:  # noqa: BLE001
         pass
     use_saavn = True  # YouTube radio AND JioSaavn suggestions together (JioSaavn alone misses songs, YouTube alone repeats)
-    jobs = [_from_youtube(last)] + ([_from_saavn(last)] if use_saavn else [])
+    jobs = [_from_youtube(last)] + ([_from_saavn(last)] if use_saavn else []) + [similar.ytm_radio(last)]
     results = await asyncio.gather(*[asyncio.wait_for(j, 25) for j in jobs], return_exceptions=True)
     yt = results[0] if isinstance(results[0], list) else []
-    sv = results[1] if len(results) > 1 and isinstance(results[1], list) else []
+    sv = results[1] if use_saavn and isinstance(results[1], list) else []
+    radio = results[-1] if isinstance(results[-1], list) else []  # YouTube Music's radio for this very song: the most alike songs
+    radio_urls = {t.url for t in radio}
+    have_yt = {t.url for t in yt}
+    yt = radio + [t for t in yt if t.url not in {r.url for r in radio}]
     # alternate the two sources so a playlist is a real mix (JioSaavn first when that option is on)
     order: list[Track] = []
     a = (sv, yt) if config.SAAVN_FIRST else (yt, sv)
@@ -165,6 +169,7 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
             order = await smartdj.rank(chat_id, last, order)
     except Exception:  # noqa: BLE001
         pass
+    order = similar.rerank(last, order, radio_urls)  # the next song must be ALIKE: same singer, same language, YouTube Music's radio first
     fresh: list[Track] = []
     for t in order:
         key = song_key(t.title)

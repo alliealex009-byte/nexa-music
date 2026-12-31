@@ -244,7 +244,7 @@ async def process(rec: dict, fetch=None, store=None) -> tuple[str, str]:
 
 async def consume(idx: int = 0):
     """One download thread. Start several per machine (WORKER_THREADS)."""
-    await asyncio.sleep(3 + idx * 2)
+    await asyncio.sleep(3 + idx * 1.5)
     last_cfg, on = 0.0, True
     while True:
         pause = 20.0
@@ -263,7 +263,7 @@ async def consume(idx: int = 0):
                     if outcome == "failed":
                         status["last_error"] = note[:100]
                     log.info("bulk %s: %s", outcome, note)
-                    pause = float(await rstore.cfg_get("pace", "4")) * (0.7 + 0.6 * random.random())
+                    pause = float(await rstore.cfg_get("pace", "1")) * (0.7 + 0.6 * random.random())
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001

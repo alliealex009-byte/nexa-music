@@ -1,0 +1,106 @@
+"""How alike two songs are, for autoplay: the next song should feel like the one that just played - same singer first, then the
+same language / script, then YouTube Music's own "radio" for that song (it is built from what people really listen to together)."""
+import asyncio
+import re
+
+from services.models import Track
+
+_SPLIT = re.compile(r",|&| and | x | feat\.?| ft\.?| with ", re.I)
+
+
+def artists_of(t: Track) -> list[str]:
+    """Singer names from 'A, B - Title' or from the channel; lower case, 3+ letters."""
+    names = []
+    if " - " in (t.title or ""):
+        names += _SPLIT.split(t.title.split(" - ", 1)[0])
+    ch = getattr(t, "channel", "") or ""
+    if ch:
+        names += _SPLIT.split(re.sub(r"(?i)\s*-\s*topic$|vevo$|official$", "", ch))
+    out = []
+    for n in names:
+        n = re.sub(r"\W+", " ", n.lower()).strip()
+        if len(n) >= 3 and n not in out:
+            out.append(n)
+    return out[:4]
+
+
+def script_of(text: str) -> str:
+    """The writing system of a title (a Hindi song written in Hindi letters and a Punjabi one in Gurmukhi differ)."""
+    for ch in text or "":
+        o = ord(ch)
+        if 0x0900 <= o <= 0x097F:
+            return "deva"
+        if 0x0A00 <= o <= 0x0A7F:
+            return "guru"
+        if 0x0980 <= o <= 0x09FF:
+            return "beng"
+        if 0x0B80 <= o <= 0x0BFF:
+            return "taml"
+        if 0x0C00 <= o <= 0x0C7F:
+            return "telu"
+        if 0xAC00 <= o <= 0xD7AF:
+            return "hang"
+        if 0x0600 <= o <= 0x06FF:
+            return "arab"
+    return "latn"
+
+
+def fit(last: Track, cand: Track, radio_urls: set[str] | frozenset = frozenset()) -> float:
+    """~ -1 (a different kind of song) up to ~2.5 (same singer, same language, in YouTube Music's radio for this song)."""
+    score = 0.0
+    low = f"{cand.title} {getattr(cand, 'channel', '') or ''}".lower()
+    mine = artists_of(last)
+    if mine and any(a in low for a in mine):
+        score += 1.2
+        if len(mine) > 1 and sum(a in low for a in mine) > 1:
+            score += 0.3
+    if cand.url in radio_urls:
+        score += 0.8
+    sl, sc = script_of(last.title), script_of(cand.title)
+    if sl != "latn" or sc != "latn":
+        score += 0.4 if sl == sc else -0.8  # Hindi -> Hindi good, Hindi -> Korean / Tamil drift is not
+    if last.duration and cand.duration:
+        r = cand.duration / last.duration
+        score += 0.15 if 0.6 <= r <= 1.6 else -0.2
+    return score
+
+
+def rerank(last: Track, order: list[Track], radio_urls=frozenset()) -> list[Track]:
+    """Most alike first. Equal scores keep their order, so the earlier cache / taste / alternation ordering still decides ties."""
+    return sorted(order, key=lambda t: -round(fit(last, t, radio_urls), 1))
+
+
+def _to_track(it: dict) -> Track | None:
+    vid = it.get("videoId") or ""
+    if not re.fullmatch(r"[\w-]{11}", vid):
+        return None
+    vt = it.get("videoType")
+    if vt and vt not in ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV"):
+        return None
+    artists = ", ".join(a["name"] for a in it.get("artists") or [] if a.get("name"))
+    title = it.get("title") or ""
+    secs = 0
+    for part in str(it.get("length") or "").split(":") if it.get("length") else []:
+        secs = secs * 60 + int(part) if part.isdigit() else secs
+    t = Track(title=f"{artists} - {title}" if artists else title, url=f"https://www.youtube.com/watch?v={vid}", duration=secs, source="youtube")
+    try:
+        t.channel = artists
+    except Exception:  # noqa: BLE001
+        pass
+    return t
+
+
+async def ytm_radio(last: Track, limit: int = 25) -> list[Track]:
+    """YouTube Music's radio for the song that just played (songs people play together). Empty on any problem."""
+    from services import music_search
+
+    vid = music_search.youtube_id(last.url or "")
+    if not vid:
+        return []
+    try:
+        client = music_search.ytm_client()
+        data = await asyncio.wait_for(asyncio.to_thread(client.get_watch_playlist, videoId=vid, radio=True, limit=limit), 20)
+    except Exception:  # noqa: BLE001
+        return []
+    out = [t for t in (_to_track(i) for i in (data or {}).get("tracks") or []) if t and t.url != last.url]
+    return out

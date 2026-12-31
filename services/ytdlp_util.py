@@ -38,6 +38,8 @@ def base_opts(proxy: str | None = None, jar: str | None = None) -> dict:
     runtime = js_runtime()
     if runtime:
         opts["js_runtimes"] = {runtime: {}}
+    if config.POT_BASE_URL:  # optional PO-token provider (bgutil): yt-dlp asks it for YouTube's proof-of-origin token
+        opts["extractor_args"] = {"youtubepot-bgutilhttp": {"base_url": [config.POT_BASE_URL]}}
     if proxy:
         opts["proxy"] = proxy_manager.for_ytdlp(proxy)
     if jar:
