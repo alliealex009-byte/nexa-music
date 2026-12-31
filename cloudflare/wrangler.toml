@@ -1,0 +1,6 @@
+name = "nexa-yt-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Set a secret before deploying so only your bot can call this worker:
+#   npx wrangler secret put PROXY_SECRET
