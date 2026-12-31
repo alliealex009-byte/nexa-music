@@ -36,7 +36,7 @@ ARTISTS, ARTIST_SEEN, ALBUM_SEEN, CRAWL_LOCK, SEED_DONE = P + "artists", P + "ar
 MAILBOX = P + "vault"  # stream: records of songs the workers stored
 MAILBOX_MAX = 400000
 QUEUE_HIGH = 40000  # the crawler rests when this many songs are waiting
-MIN_SECONDS = 60
+MIN_SECONDS = 150  # real songs: film-score snippets and clips (1-2.5 min) are not downloaded
 MAX_TRIES = 3
 STALE = 1800
 WORKER = os.getenv("WORKER_NAME") or socket.gethostname()[:20]
@@ -300,11 +300,8 @@ async def consume(idx: int = 0):
 # ------------------------------------------------------------------------------------------------ crawler
 _KINDS = ("singer", "playback singer", "music composer", "band", "rapper", "ghazal singer", "sufi singer")
 PHASES = {
-    1: tuple(f"{lang} {k}" for lang in ("Bollywood", "Hindi") for k in _KINDS)
-    + ("90s Bollywood singer", "80s Bollywood singer", "old Hindi playback singer", "new Bollywood singer 2025", "Bollywood female singer",
-       "Bollywood male singer", "Hindi indie artist", "Hindi pop singer", "Kishore Kumar", "Lata Mangeshkar", "Mohammed Rafi", "Arijit Singh",
-       "Udit Narayan", "Kumar Sanu", "Alka Yagnik", "Sonu Nigam", "Shreya Ghoshal", "Pritam", "A. R. Rahman"),
-    2: tuple(f"{lang} {k}" for lang in ("Punjabi", "Haryanvi", "Bhojpuri") for k in ("singer", "rapper", "band", "folk singer", "music producer")),
+    1: (),  # Hindi / Bollywood and Punjabi / Haryanvi / Bhojpuri come from the year sweep below (YouTube Music top lists, newest year first)
+    2: (),
     3: ("Michael Jackson", "Queen", "The Beatles", "Ed Sheeran", "Taylor Swift", "Eminem", "Rihanna", "Coldplay", "Bruno Mars", "The Weeknd",
         "Adele", "Drake", "Justin Bieber", "Beyonce", "Lady Gaga", "Katy Perry", "Maroon 5", "Imagine Dragons", "Dua Lipa", "Billie Eilish",
         "Linkin Park", "Backstreet Boys", "Whitney Houston", "Madonna", "Elton John", "ABBA", "Shakira", "Post Malone", "Ariana Grande",
@@ -420,6 +417,80 @@ async def crawl_step(ytm=None, gap: float = 1.5) -> str:
     return f"phase {phase} artist {(artist or {}).get('name', aid)}: {queued} queued, {dup} already known"
 
 
+# ------------------------------------------------------------------------------------------------ year sweep (the main source)
+SWEEP_POS, SWEEP_FAIL = P + "sweep_pos", P + "sweep_fail"
+PHASE_LANGS = {1: ("Bollywood", "Hindi"), 2: ("Punjabi", "Haryanvi", "Bhojpuri")}
+SWEEP_KINDS = ("playlist", "top songs", "superhit songs", "romantic songs", "sad songs", "party songs", "new songs")
+
+
+def sweep_plan(this_year: int | None = None) -> list[tuple[int, int, str, str]]:
+    """(phase, year, language, kind): ALL Hindi / Bollywood years first, newest year first (2026, 2025, 2024 ... 1990), then the same for
+    Punjabi / Haryanvi / Bhojpuri. Nothing outside this list is crawled (global hits come last, from the artist list)."""
+    top = this_year or datetime.now(timezone.utc).year
+    return [(ph, y, lang, kind) for ph, langs in PHASE_LANGS.items() for y in range(top, 1989, -1) for lang in langs for kind in SWEEP_KINDS]
+
+
+async def sweep_step(ytm=None, gap: float = 1.5, plan=None) -> str | None:
+    """One YouTube Music query of the plan (top-songs search / top playlist of a year). None when the whole plan is done."""
+    ytm = ytm or _ytm
+    plan = plan if plan is not None else sweep_plan()
+    pos = int(rstore.s(await rstore.call("GET", SWEEP_POS)) or 0)
+    if pos >= len(plan):
+        return None
+    phase, year, lang, kind = plan[pos]
+    q = f"{lang} {kind if kind != 'playlist' else 'top songs'} {year}"
+    new = dup = 0
+    try:
+        items: list = []
+        if kind == "playlist":
+            for pl in ((await ytm("search", q, filter="playlists", limit=4)) or [])[:2]:
+                pid = (pl.get("browseId") or pl.get("playlistId") or "")
+                pid = pid[2:] if pid.startswith("VL") else pid
+                if pid:
+                    items += ((await ytm("get_playlist", pid, limit=100)) or {}).get("tracks") or []
+                    await asyncio.sleep(gap)
+        else:
+            items = (await ytm("search", q, filter="songs", limit=25)) or []
+        for it in items:
+            y = str(it.get("year") or "").strip()
+            if y.isdigit() and int(y) != year:
+                continue  # a '2024' search that returned a 2019 song
+            rec = parse_track(it, year=year)
+            if not rec:
+                continue
+            rec["p"] = phase
+            r = await enqueue(rec)
+            new += r == 1
+            dup += r != 1
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        if int(await rstore.call("INCR", SWEEP_FAIL)) < 3:
+            raise  # try the same query again next round
+    await rstore.call("SET", SWEEP_POS, pos + 1)
+    await rstore.call("DEL", SWEEP_FAIL)
+    return f"sweep {pos + 1}/{len(plan)} phase {phase} {q!r}: {new} new, {dup} already known"
+
+
+async def clear_queue() -> int:
+    """Owner: empty the waiting list (songs from an older plan) and forget those songs, so the year sweep can queue the good ones again."""
+    n = 0
+    while True:
+        batch = await rstore.call("ZRANGE", QUEUE, 0, 499)
+        if not batch:
+            return n
+        for m in batch:
+            raw = rstore.s(m)
+            try:
+                rec = json.loads(raw)
+                await rstore.call("SREM", SEEN, rec["id"])
+                await rstore.call("SREM", SEEN_A, song_hash(rec["t"], rec["a"]))
+            except Exception:  # noqa: BLE001
+                pass
+            await rstore.call("ZREM", QUEUE, raw)
+            n += 1
+
+
 async def crawl_loop():
     """Only ONE machine crawls at a time: whoever holds the Redis lock."""
     me = f"{WORKER}:{os.getpid()}"
@@ -436,7 +507,7 @@ async def crawl_loop():
                         status["crawl_note"] = "resting: enough songs are waiting"
                         pause = 60
                     else:
-                        status["crawl_note"] = await crawl_step()
+                        status["crawl_note"] = await sweep_step() or await crawl_step()
                         log.info("crawl: %s", status["crawl_note"])
                         pause = float(await rstore.cfg_get("crawl_pace", "3")) * (0.7 + 0.6 * random.random())
         except asyncio.CancelledError:
@@ -547,6 +618,7 @@ async def report() -> str:
             f"Stored: {st.get('stored', '0')} (today {td.get('stored', '0')}) · gave up: {st.get('gave_up', '0')} · skipped: {st.get('skipped', '0')}\n"
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
+            f"Year sweep (YouTube Music top lists, 2026 → 1990, Hindi first): step {int(rstore.s(await rstore.call('GET', SWEEP_POS)) or 0)} of {len(sweep_plan())}\n"
             f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
             f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi+Bhojpuri → 3 global all-time hits; other languages only when a user asks)\n"
             f"Mail-box for the main bot: {mail} · Redis memory {d.get('memory', '?')} · {d.get('ping_ms', '?')} ms")
