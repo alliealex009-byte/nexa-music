@@ -421,6 +421,12 @@ async def bulk_cmd(client, message):
             await rstore.cfg_set("crawl", "1" if a[1] == "on" else "0")
         elif a[:1] == ["pace"] and len(a) == 2 and a[1].replace(".", "", 1).isdigit():
             await rstore.cfg_set("pace", str(max(0.0, min(float(a[1]), 120))))
+        elif a[:1] == ["clearqueue"]:
+            if a[1:2] != ["yes"]:
+                return await message.reply_text("This empties ONLY the waiting list of the bulk download (songs queued by the older plan) and forgets those songs so the "
+                                                "year sweep can queue the good ones again. Nothing in the vault or in MongoDB is touched.\nSend: /bulk clearqueue yes")
+            n = await bulk.clear_queue()
+            return await message.reply_text(f"🧹 Removed {n} waiting song(s). The year sweep (2026 → 1990, Hindi first) fills the list again.")
         elif a[:1] == ["seed"]:
             n = await bulk.seed_from_vault()
             return await message.reply_text(f"🌱 Told the workers about {n} songs already in the vault: they will never download them again.")
@@ -428,7 +434,7 @@ async def bulk_cmd(client, message):
             d = await rstore.diagnostics()
             return await message.reply_text(f"Redis: {'✅' if d.get('ok') else '❌ ' + d.get('error', '')} · ping {d.get('ping_ms', '—')} ms · memory {d.get('memory', '?')} · "
                                             f"connections made {d['connects']} · errors {d['errors']}")
-        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed")
+        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed · /bulk clearqueue")
     except Exception as e:  # noqa: BLE001
         await message.reply_text(f"❌ Redis problem: {type(e).__name__}: {str(e)[:100]}")
 
