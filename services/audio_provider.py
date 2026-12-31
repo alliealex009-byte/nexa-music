@@ -268,7 +268,20 @@ def _overlap(a: str, b: str) -> tuple[float, float]:
 
 def _title_match(wanted: str, found: str, close_length: bool = False) -> bool:
     """Is the JioSaavn result really the song that was asked for? Compares the cleaned titles (word overlap + similarity).
-    When the length is almost identical too (close_length) a weaker title match is enough."""
+    When the length is almost identical too (close_length) a weaker title match is enough.
+    'Singer A, Singer B - Song' on BOTH sides: only the song part is compared (shared singers made different songs match)."""
+    def parts(t: str) -> list[str]:
+        return [x for x in (t.split(" - ", 1) if " - " in t and "|" not in t else [t])]
+
+    pw, pf = parts(wanted), parts(found)
+    if len(pw) == 2 and len(pf) == 2:
+        pairs = [(pw[1], pf[1])]
+    else:
+        pairs = [(x, y) for x in (pw if len(pw) == 1 else pw + [wanted]) for y in (pf if len(pf) == 1 else pf + [found])]
+    return any(_title_match_one(x, y, close_length) for x, y in pairs)
+
+
+def _title_match_one(wanted: str, found: str, close_length: bool = False) -> bool:
     a, b = _norm(_clean_title(wanted)), _norm(_clean_title(found))
     if not a or not b:
         return False
