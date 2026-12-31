@@ -2,9 +2,9 @@
 # Run it on the MAIN server (VPS1):
 #   cd ~/bots/Nexa-Music; echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env.redis   (then keep that file private)
 #   sudo docker compose -f docker-compose.redis.yml --env-file .env.redis up -d
-# Then in .env of the main bot AND every worker:  REDIS_URL=redis://:THE_PASSWORD@VPS1_PUBLIC_IP:6379/0
+# Then in .env of the main bot AND every worker:  REDIS_URL=redis://:THE_PASSWORD@VPS1_PUBLIC_IP:6390/0
 # (on VPS1 itself you may use 127.0.0.1 instead of the public IP).
-# Open port 6379 ONLY for your worker servers - see the firewall lines in the release notes.
+# Open port 6390 ONLY for your worker servers - see the firewall lines in the release notes.
 services:
   nexa-redis:
     image: redis:7-alpine
@@ -13,7 +13,7 @@ services:
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.redis}", "--appendonly", "yes",
               "--appendfsync", "everysec", "--maxmemory-policy", "noeviction", "--save", "900 1", "--tcp-keepalive", "60"]
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6390}:6379"  # 6390 on the server: 6379 may already be used by another Redis
     volumes:
       - nexa-redis-data:/data
 volumes:

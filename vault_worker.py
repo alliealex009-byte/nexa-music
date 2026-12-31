@@ -85,13 +85,14 @@ async def main():
         sys.exit(2)
     from services import vault_jobs
 
-    threads = max(1, min(int(os.getenv("WORKER_THREADS", "1")), 4))  # songs downloaded at once on this machine
-    for _ in range(threads):
+    threads = max(1, min(int(os.getenv("WORKER_THREADS", "1")), 12))  # songs downloaded at once on this machine
+    small = min(threads, 2)  # playlist jobs / trending saver: a couple of threads is plenty, the big catalogue gets the rest
+    for _ in range(small):
         vault_jobs.start()  # playlist songs the main bot queued (always on: these are songs people asked for)
-    log.info("vault jobs: taking playlist songs queued by the main bot (%s at a time)", threads)
+    log.info("vault jobs: taking playlist songs queued by the main bot (%s at a time)", small)
     from services import ytm_trending
 
-    ytm_trending.start_worker_saver(threads)  # shares the collected trending/history songs with the main bot (one song = one machine)
+    ytm_trending.start_worker_saver(small)  # shares the collected trending/history songs with the main bot (one song = one machine)
     log.info("trending songs: saving them into the vault together with the main bot")
     from services import rstore
 

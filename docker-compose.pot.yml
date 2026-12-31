@@ -1,0 +1,13 @@
+# OPTIONAL, experimental: a PO-token provider for yt-dlp (bgutil). It makes YouTube proof-of-origin tokens automatically.
+# It does NOT replace cookies or a clean IP: YouTube still blocks flagged server IPs in many cases (the plugin's own page says so).
+#   sudo docker compose -f docker-compose.pot.yml up -d
+# Then in .env (main bot / worker / yt-api container):  POT_BASE_URL=http://<THIS-SERVER-PRIVATE-IP>:4416   and rebuild.
+# Keep port 4416 closed to the internet (only your own servers).
+services:
+  pot-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider
+    container_name: pot-provider
+    restart: unless-stopped
+    init: true
+    ports:
+      - "4416:4416"
