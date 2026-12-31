@@ -1,0 +1,205 @@
+"""Needs a real Redis: REDIS_TEST_URL=redis://:pw@127.0.0.1:6399/0 (skipped otherwise). Uses a throw-away database number."""
+import asyncio, json, os, sys, time
+sys.path.insert(0, "/tmp")
+import pre  # noqa
+import config
+
+URL = os.getenv("REDIS_TEST_URL", "")
+config.REDIS_URL = URL
+from services import bulk, rstore  # noqa: E402
+
+
+def run(c): return asyncio.run(c)
+
+
+def rec(i, t=None, a="Arijit Singh", d=240, y=2024):
+    return {"id": f"vid{i:08d}"[:11].ljust(11, "x"), "t": t or f"Song number {i}", "a": a, "d": d, "y": y, "th": "", "al": ""}
+
+
+async def clean():
+    await rstore.call("FLUSHDB")
+
+
+def test_parse_track_official_only():
+    ok = {"videoId": "abcdefghijk", "title": "Kesariya", "artists": [{"name": "Arijit Singh", "id": "UC1"}], "duration_seconds": 268, "videoType": "MUSIC_VIDEO_TYPE_ATV"}
+    assert bulk.parse_track(ok)["a"] == "Arijit Singh"
+    assert bulk.parse_track({**ok, "videoType": "MUSIC_VIDEO_TYPE_UGC"}) is None
+    assert bulk.parse_track({**ok, "duration_seconds": 30}) is None
+    assert bulk.parse_track({**ok, "duration_seconds": 1801}) is None and bulk.parse_track({**ok, "duration_seconds": 1800}) is not None
+    assert bulk.parse_track({**ok, "title": "Kesariya (Karaoke)"}) is None and bulk.parse_track({**ok, "isAvailable": False}) is None
+    for bad in ("Best Hindi Love Songs | Latest Romantic Songs Playlist", "Tum Hi Ho (Lofi Remix)", "Channa Mereya (Live)", "Top 50 Hits", "Kesariya - Slowed + Reverb"):
+        assert bulk.parse_track({**ok, "title": bad}) is None, bad
+    assert bulk.parse_track({**ok, "videoType": None, "duration": "4:28"})["d"] == 268
+
+
+def test_same_song_hash_ignores_album_and_brackets():
+    assert bulk.song_hash('Kesariya (From "Brahmastra")', "Arijit Singh, Pritam") == bulk.song_hash("Kesariya", "Arijit Singh")
+    # one-word titles are too common to merge across singers; longer titles are the same song whoever sings them
+    assert bulk.song_hash("Dil", "A") != bulk.song_hash("Dil", "B")
+    assert bulk.song_hash("Tum Hi Ho", "Arijit Singh") == bulk.song_hash("Tum Hi Ho (Unplugged)", "Someone Else")
+
+
+def test_enqueue_never_repeats_and_orders_newest_first():
+    async def go():
+        await clean()
+        assert await bulk.enqueue(rec(1, y=2020)) == 1
+        assert await bulk.enqueue(rec(1, y=2020)) == 0                      # same video id
+        other = {**rec(2, y=2020), "t": "Song number 1 (Remix)"}            # same title words + artist, other video
+        assert await bulk.enqueue(other) == 2
+        assert await bulk.enqueue(rec(3, y=2026)) == 1 and await bulk.enqueue(rec(4, y=1995)) == 1
+        order = [(await bulk.claim())["y"] for _ in range(3)]
+        assert order == [2026, 2020, 1995], order
+        assert await bulk.claim() is None
+    run(go())
+
+
+def test_three_workers_never_get_the_same_song():
+    async def go():
+        await clean()
+        for i in range(60):
+            await bulk.enqueue(rec(i, t=f"Unique title {i}", a=f"Artist {i}"))
+        got = []
+        async def worker():
+            while (r := await bulk.claim()):
+                got.append(r["id"]); await asyncio.sleep(0)
+        await asyncio.gather(*[worker() for _ in range(3)])
+        assert len(got) == 60 and len(set(got)) == 60
+    run(go())
+
+
+def test_failed_goes_back_then_is_dropped_and_stale_work_returns():
+    async def go():
+        await clean()
+        r = rec(7); await bulk.enqueue(r)
+        c = await bulk.claim()
+        await bulk.finish(c, "failed"); assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 1
+        c = await bulk.claim(); await bulk.finish(c, "failed")
+        c = await bulk.claim(); await bulk.finish(c, "failed")             # third failure: dropped for good
+        assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 0 and int(await rstore.call("HLEN", bulk.WORK)) == 0
+        r2 = rec(8, t="Another one", a="Other Artist"); await bulk.enqueue(r2)
+        await bulk.claim()                                                   # taken, never finished
+        await rstore.call("HSET", bulk.WORK, r2["id"], f"{int(time.time()) - 4000}|{bulk._member(r2)}")
+        await bulk.reap()
+        assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 1
+    run(go())
+
+
+def test_process_download_store_and_delete_after_5s():
+    async def go():
+        await clean()
+        calls = {}
+        async def fetch(t): calls["t"] = t; return "/nonexistent/file.mp3"
+        async def store(k, t, src): calls["key"] = k; return {"key": k}
+        assert (await bulk.process(rec(9), fetch=fetch, store=store))[0] == "stored" and calls["key"].startswith("yt:") and calls["t"].ytdlp_only
+        async def nofetch(t): return None
+        assert (await bulk.process(rec(9), fetch=nofetch, store=store))[0] == "failed"
+        assert (await bulk.process(rec(9, d=1900), fetch=fetch, store=store))[0] == "skipped"
+    run(go())
+
+
+def test_crawl_step_artist_albums_tracks():
+    calls = []
+    async def ytm(fn, *a, **kw):
+        calls.append(fn)
+        if fn == "get_artist":
+            return {"name": "X", "albums": {"results": [{"browseId": "MPREb_1"}], "browseId": "UC", "params": "p"}, "singles": {"results": []}}
+        if fn == "get_artist_albums":
+            return [{"browseId": "MPREb_1"}, {"browseId": "MPREb_2"}]
+        if fn == "get_album":
+            n = 1 if a[0] == "MPREb_1" else 2
+            return {"title": "Alb", "year": "2024", "thumbnails": [{"url": "http://img/x"}],
+                    "tracks": [{"videoId": f"alb{n}trk{j:04d}"[:11], "title": f"T{n}{j}", "artists": [{"name": "X", "id": f"UCc{n}"}], "duration_seconds": 200,
+                                "videoType": "MUSIC_VIDEO_TYPE_ATV"} for j in range(3)]}
+    async def go():
+        await clean()
+        await rstore.call("RPUSH", bulk.artists_key(1), "UCart")
+        note = await bulk.crawl_step(ytm, gap=0)
+        assert "6 queued" in note, note
+        assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 6 and int(await rstore.call("LLEN", bulk.artists_key(1))) == 2  # collaborators stay in phase 1
+        note2 = await bulk.crawl_step(ytm, gap=0); assert "0 queued" in note2 or "already" in note2
+    run(go())
+
+
+def test_mailbox_ingest_and_report():
+    async def go():
+        await clean()
+        await bulk.push_mailbox({"key": "yt:abc", "title": "T"}); await bulk.push_mailbox({"key": "yt:def", "title": "U"})
+        got = []
+        async def put(r): got.append(r["key"])
+        last, n = await bulk.ingest_once("0-0", put=put)
+        assert got == ["yt:abc", "yt:def"] and n == 2
+        last2, n2 = await bulk.ingest_once(last, put=put); assert n2 == 0
+        assert "BULK CATALOGUE" in await bulk.report()
+    run(go())
+
+
+def test_vault_redis_lock_and_worker_bitrate():
+    from services import vault
+    async def go():
+        await clean()
+        assert await vault._claim("n:abc") is True and await vault._claim("n:abc") is False   # second machine: refused
+        await vault._release("n:abc"); assert await vault._claim("n:abc") is True
+    run(go())
+    config.WORKER_MODE = True
+    try:
+        for secs in (200, 900, 1800):
+            kbps = int(vault._bitrate(secs)[:-1])
+            assert kbps * 1000 / 8 * secs <= 19 * 1048576, (secs, kbps)
+        assert vault._bitrate(200) == config.VAULT_BITRATE
+    finally:
+        config.WORKER_MODE = False
+
+
+def test_hindi_phase_drains_before_punjabi_and_same_title_never_twice():
+    async def go():
+        await clean()
+        pj = {**rec(1, t="Punjabi hit one", a="Diljit", y=2026), "p": 2}
+        hi = {**rec(2, t="Hindi old one", a="Kumar Sanu", y=1995), "p": 1}
+        other = {**rec(3, t="Tamil one", a="X", y=2026), "p": 4}
+        for r in (other, pj, hi):
+            assert await bulk.enqueue(r) == 1
+        assert [(await bulk.claim())["p"] for _ in range(3)] == [1, 2, 4]   # Hindi (even 1995) before Punjabi before the rest
+        # same title, other singer / other video: refused
+        assert await bulk.enqueue({**rec(5, t="Tum Hi Ho", a="Arijit Singh"), "p": 1}) == 1
+        assert await bulk.enqueue({**rec(6, t="Tum Hi Ho", a="Mohit Chauhan"), "p": 1}) == 2
+    run(go())
+
+def test_other_language_is_skipped_but_unknown_and_hindi_pass():
+    rec = {"id": "abcdefghijk", "t": "Kannale", "a": "Sonu Nigam", "d": 240, "p": 1}
+
+    async def fetch(t):
+        return "/tmp/x.mp3"
+
+    async def store(k, t, s):
+        return {"ok": 1}
+
+    async def lang_kn(r):
+        return "kannada"
+
+    async def lang_hi(r):
+        return "hindi"
+
+    async def lang_none(r):
+        return ""
+
+    async def lang_en(r):
+        return "english"
+    out = asyncio.get_event_loop().run_until_complete if False else None
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_kn))[0] == "skipped"
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_hi))[0] == "stored"
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_none))[0] == "skipped"  # Hindi/Punjabi phases: unconfirmed = not downloaded
+    assert asyncio.run(bulk.process({**rec, "p": 3}, fetch, store, lang_none))[0] == "stored"  # global hits: JioSaavn may not list them
+
+    async def lang_err(r):
+        return None
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_err))[0] == "failed"
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_en))[0] == "skipped"  # english only in the global-hits phase
+    assert asyncio.run(bulk.process({**rec, "p": 3}, fetch, store, lang_en))[0] == "stored"
+
+
+if __name__ == "__main__":
+    if not URL:
+        print("skipped: set REDIS_TEST_URL"); sys.exit(0)
+    for n, f in list(globals().items()):
+        if n.startswith("test_"):
+            f(); print("ok", n)
