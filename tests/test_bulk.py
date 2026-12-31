@@ -218,6 +218,41 @@ def test_global_phase_takes_only_top_songs_of_the_artist():
         assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 20
     run(go())
 
+def test_year_sweep_order_and_clear_queue():
+    plan = bulk.sweep_plan(2026)
+    assert plan[0][:2] == (1, 2026) and (1, 2025, "Bollywood", "playlist") in plan
+    ph1 = [x for x in plan if x[0] == 1]
+    assert [x[1] for x in ph1] == sorted([x[1] for x in ph1], reverse=True) and ph1[-1][1] == 1990
+    assert plan.index((2, 2026, "Punjabi", "playlist")) > plan.index((1, 1990, "Hindi", "new songs"))   # all Hindi years before Punjabi
+    calls = []
+
+    async def ytm(fn, *a, **kw):
+        calls.append((fn, a))
+        if fn == "search" and kw.get("filter") == "playlists":
+            return [{"browseId": "VLPL123"}]
+        if fn == "get_playlist":
+            return {"tracks": [{"videoId": "pl000000001", "title": "Kesariya", "artists": [{"name": "Arijit Singh", "id": "U1"}], "duration_seconds": 268,
+                                "videoType": "MUSIC_VIDEO_TYPE_ATV"}, {"videoId": "pl000000002", "title": "Clip", "artists": [{"name": "A", "id": "U2"}],
+                                                                      "duration_seconds": 100, "videoType": "MUSIC_VIDEO_TYPE_ATV"}]}
+        return [{"videoId": "sg000000001", "title": "Apna Bana Le", "artists": [{"name": "Arijit Singh", "id": "U1"}], "duration_seconds": 260, "year": "2026",
+                 "videoType": "MUSIC_VIDEO_TYPE_ATV"},
+                {"videoId": "sg000000002", "title": "Old Song", "artists": [{"name": "Z", "id": "U3"}], "duration_seconds": 250, "year": "2019",
+                 "videoType": "MUSIC_VIDEO_TYPE_ATV"}]
+
+    async def go():
+        await clean()
+        small = plan[:3]                        # playlist, top songs, superhit songs of 2026
+        n1 = await bulk.sweep_step(ytm, gap=0, plan=small)
+        assert "1 new" in n1, n1                # the 100-second clip is not queued
+        n2 = await bulk.sweep_step(ytm, gap=0, plan=small)
+        assert "1 new" in n2, n2                # the 2019 song of a 2026 search is dropped
+        assert await bulk.sweep_step(ytm, gap=0, plan=small[:2]) is None
+        got = await bulk.claim()
+        assert got["y"] == 2026 and got["p"] == 1
+        assert await bulk.clear_queue() == 1 and int(await rstore.call("ZCARD", bulk.QUEUE)) == 0
+        assert await bulk.enqueue({"id": "sg000000001", "t": "Apna Bana Le", "a": "Arijit Singh", "d": 260, "y": 2026, "th": "", "al": ""}) == 1  # forgotten: can be queued again
+    run(go())
+
 
 if __name__ == "__main__":
     if not URL:
