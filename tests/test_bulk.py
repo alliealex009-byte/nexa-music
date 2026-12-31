@@ -176,6 +176,9 @@ def test_other_language_is_skipped_but_unknown_and_hindi_pass():
     async def lang_kn(r):
         return "kannada"
 
+    async def lang_bh(r):
+        return "bhojpuri"
+
     async def lang_hi(r):
         return "hindi"
 
@@ -187,6 +190,7 @@ def test_other_language_is_skipped_but_unknown_and_hindi_pass():
     out = asyncio.get_event_loop().run_until_complete if False else None
     assert asyncio.run(bulk.process(rec, fetch, store, lang_kn))[0] == "skipped"
     assert asyncio.run(bulk.process(rec, fetch, store, lang_hi))[0] == "stored"
+    assert asyncio.run(bulk.process({**rec, "p": 2}, fetch, store, lang_bh))[0] == "stored"
     assert asyncio.run(bulk.process(rec, fetch, store, lang_none))[0] == "skipped"  # Hindi/Punjabi phases: unconfirmed = not downloaded
     assert asyncio.run(bulk.process({**rec, "p": 3}, fetch, store, lang_none))[0] == "stored"  # global hits: JioSaavn may not list them
 
@@ -195,6 +199,24 @@ def test_other_language_is_skipped_but_unknown_and_hindi_pass():
     assert asyncio.run(bulk.process(rec, fetch, store, lang_err))[0] == "failed"
     assert asyncio.run(bulk.process(rec, fetch, store, lang_en))[0] == "skipped"  # english only in the global-hits phase
     assert asyncio.run(bulk.process({**rec, "p": 3}, fetch, store, lang_en))[0] == "stored"
+
+def test_global_phase_takes_only_top_songs_of_the_artist():
+    async def go():
+        await clean()
+        await rstore.call("RPUSH", bulk.artists_key(3), "UCartist")
+
+        async def ytm(fn, *a, **kw):
+            if fn == "get_artist":
+                return {"name": "Queen"}
+            songs = [{"videoId": f"q{n:010d}", "title": f"Song Number {n}", "artists": [{"name": "Queen", "id": "UCartist"}], "duration": "3:30",
+                      "videoType": "MUSIC_VIDEO_TYPE_ATV"} for n in range(30)]
+            songs.insert(0, {"videoId": "other000000", "title": "Queen Cover Thing", "artists": [{"name": "Someone", "id": "UCother"}],
+                             "duration": "3:30", "videoType": "MUSIC_VIDEO_TYPE_ATV"})
+            return songs
+        note = await bulk.crawl_step(ytm, gap=0)
+        assert "top songs 20 queued" in note, note
+        assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 20
+    run(go())
 
 
 if __name__ == "__main__":
