@@ -182,7 +182,11 @@ async def init_db():
     folder = os.path.dirname(config.DB_PATH)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    async with aiosqlite.connect(config.DB_PATH) as db:
+    async with aiosqlite.connect(config.DB_PATH, timeout=30) as db:
+        try:
+            await db.execute("PRAGMA journal_mode=WAL")  # readers and one writer no longer block each other (stays set in the file)
+        except Exception:  # noqa: BLE001
+            pass
         await db.executescript(SCHEMA)
         cur = await db.execute("PRAGMA table_info(groups)")
         have = {row[1] for row in await cur.fetchall()}
@@ -227,4 +231,4 @@ async def init_db():
 
 
 def connect():
-    return aiosqlite.connect(config.DB_PATH)
+    return aiosqlite.connect(config.DB_PATH, timeout=30)  # wait up to 30 s for another writer instead of failing at 5 s
