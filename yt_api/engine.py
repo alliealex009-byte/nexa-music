@@ -44,7 +44,10 @@ class Engine:
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
         self._proxy_i = 0
+        self._cookie_i = 0
+        self._cookie_cooldown: dict[str, float] = {}
         self._blocked_until = 0.0
+        self._hide_vps_ip = os.getenv("HIDE_VPS_IP", "true").strip().lower() not in ("0", "false", "no", "off")
 
     def cookie_files(self) -> list[str]:
         return sorted(glob.glob(os.path.join(self.data_dir, "cookies*.txt")))
@@ -73,37 +76,70 @@ class Engine:
             opts["cookiefile"] = jar
         return opts
 
-    def _with_retries(self, work):
-        """Cookies (copied, so yt-dlp can't change the original) + direct, then each proxy when YouTube blocks us."""
-        import yt_dlp  # noqa: F401  (imported here so the module loads without it for tests)
-        jar = None
+    def _rotated_cookies(self) -> list[str | None]:
         files = self.cookie_files()
-        if files:  # several accounts: a different one for each request, so no single account carries all the traffic
-            fd, jar = tempfile.mkstemp(suffix=".txt")
-            os.close(fd)
-            shutil.copyfile(random.choice(files), jar)
-        try:
-            plan = [None] + self._proxies()
-            if time.time() < self._blocked_until and len(plan) > 1:
-                plan = plan[1:] + [None]  # our own IP was refused recently: proxies first
-            last: Exception | None = None
-            for proxy in plan:
-                try:
-                    return work(self._opts(proxy, jar))
-                except Exception as e:  # noqa: BLE001
-                    last = e
-                    kind = classify(e)
-                    if kind == "blocked" and proxy is None:
-                        self._blocked_until = time.time() + 1800
-                    if kind == "unavailable":
-                        break
-            raise last  # type: ignore[misc]
-        finally:
-            if jar:
-                try:
-                    os.remove(jar)
-                except OSError:
-                    pass
+        if not files:
+            return [None]
+        with self._guard:
+            start = self._cookie_i % len(files)
+            self._cookie_i += 1
+        ordered = files[start:] + files[:start]
+        now = time.time()
+        ready = [f for f in ordered if self._cookie_cooldown.get(f, 0.0) <= now]
+        cooling = [f for f in ordered if self._cookie_cooldown.get(f, 0.0) > now]
+        return ready + cooling + [None]
+
+    def _rotated_proxies(self) -> list[str | None]:
+        proxies = self._proxies()
+        if not proxies:
+            return [None]
+        with self._guard:
+            start = self._proxy_i % len(proxies)
+            self._proxy_i += 1
+        ordered = proxies[start:] + proxies[:start]
+        if self._hide_vps_ip:
+            return ordered  # Never leak direct VPS IP when proxies are configured
+        if time.time() < self._blocked_until:
+            return ordered + [None]
+        return [None] + ordered
+
+    def _with_retries(self, work):
+        """Rotate across multiple cookie files AND multiple proxies (hiding direct VPS IP when proxies exist)."""
+        import yt_dlp  # noqa: F401  (imported here so the module loads without it for tests)
+        last: Exception | None = None
+        for ck_path in self._rotated_cookies():
+            jar = None
+            if ck_path:
+                fd, jar = tempfile.mkstemp(suffix=".txt")
+                os.close(fd)
+                shutil.copyfile(ck_path, jar)
+            try:
+                plan = self._rotated_proxies()
+                for proxy in plan:
+                    try:
+                        res = work(self._opts(proxy, jar))
+                        if ck_path:
+                            self._cookie_cooldown.pop(ck_path, None)
+                        return res
+                    except Exception as e:  # noqa: BLE001
+                        last = e
+                        kind = classify(e)
+                        if kind == "blocked" and proxy is None:
+                            self._blocked_until = time.time() + 1800
+                        if kind == "unavailable":
+                            raise
+                if ck_path and last is not None and classify(last) == "blocked":
+                    self._cookie_cooldown[ck_path] = time.time() + 1800
+                    continue
+                if last is not None:
+                    raise last
+            finally:
+                if jar:
+                    try:
+                        os.remove(jar)
+                    except OSError:
+                        pass
+        raise last  # type: ignore[misc]
 
     # ---- search / info -----------------------------------------------------------------------------
     def search(self, query: str, limit: int = 5) -> list[dict]:
