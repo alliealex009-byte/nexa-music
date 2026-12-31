@@ -98,7 +98,10 @@ def helper_for(chat_id: int) -> Helper:
     if h is not None and usable(h):
         return h
     alive = [x for x in _helpers if usable(x)]
-    return (alive or [h] if h else alive or _helpers)[0]
+    pool = alive or ([h] if h else _helpers)
+    if not pool:
+        raise RuntimeError(NO_HELPER_TEXT)
+    return pool[0]
 
 
 FREEZE_HOURS = 6
@@ -298,6 +301,9 @@ _ALIASES = {
 
 
 def _lock(chat_id: int) -> asyncio.Lock:
+    if len(_locks) > 500:  # forget idle chats' locks
+        for k in [k for k, v in _locks.items() if not v.locked() and k != chat_id]:
+            _locks.pop(k, None)
     return _locks.setdefault(chat_id, asyncio.Lock())
 
 
@@ -351,6 +357,8 @@ async def helper_me(helper: Helper):
 async def assistant_info(helper: Helper | None = None):
     """Profile of a helper account (helper #1 by default)."""
     global _assistant_id
+    if helper is None and not _helpers:
+        raise RuntimeError(NO_HELPER_TEXT)
     helper = helper or _helpers[0]
     me = await helper_me(helper)
     if helper is _helpers[0]:
@@ -397,6 +405,8 @@ async def helper_who(chat_id: int) -> str:
 
 
 async def assistant_id(chat_id: int | None = None) -> int:
+    if not _helpers:
+        raise RuntimeError(NO_HELPER_TEXT)
     helper = helper_for(chat_id) if chat_id is not None else _helpers[0]
     if helper.id is None:
         await helper_me(helper)

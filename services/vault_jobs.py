@@ -132,8 +132,10 @@ async def process_one(c, claim=None, resolve=None, have=None, fetch=None, store=
         return "idle"
     from services.models import Track
 
+    from services import vault
+
     if not (resolve and have and fetch and store):
-        from services import audio_provider, music_search, vault
+        from services import audio_provider, music_search
 
         async def resolve(t):
             return await music_search.materialize(t) if t.source == "query" else t
@@ -168,12 +170,17 @@ async def process_one(c, claim=None, resolve=None, have=None, fetch=None, store=
             if not src:
                 err = "no audio source"
             else:
+                vault.busy_keys.discard(vkey)
                 await store(vkey, real, src)
                 if await have(vkey, real):
                     await c.update_one({"_id": key}, {"$set": {"status": "done", "error": ""}})
                     status["done"] += 1
                     status["now"] = real.title[:60]
                     return f"stored: {real.title[:40]}"
+                if vkey in vault.busy_keys:  # another machine is storing it right now: look again later, do not count a try
+                    vault.busy_keys.discard(vkey)
+                    await c.update_one({"_id": key}, {"$set": {"status": "pending"}})
+                    return f"busy elsewhere: {real.title[:40]}"
                 err = "upload did not finish"
     except Exception as e:  # noqa: BLE001
         err = f"{type(e).__name__}: {str(e)[:100]}"

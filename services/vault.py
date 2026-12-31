@@ -448,6 +448,7 @@ async def _store_inner(key: str, track: Track, src: str, nice: bool = False, bul
 
 
 _locks: dict[str, asyncio.Lock] = {}
+busy_keys: set[str] = set()  # songs another machine was storing when we asked (not a failure)
 LOCK_STALE = 1200  # a claim older than 20 minutes belongs to a machine that died
 
 
@@ -498,20 +499,21 @@ async def store(key: str, track: Track, src: str, nice: bool = False, bulk: bool
     duplicates in the vault channel): a lock per song name, then a second look at the index inside it."""
     name = alias_key(track.title) or key
     lock = _locks.setdefault(name, asyncio.Lock())
-    async with lock:
-        try:
+    try:
+        async with lock:
             if await already_stored(key, track):
                 return await db.get(key)
             if not await _claim(name):
                 log.info("vault: %s is being stored by another machine", key)
+                busy_keys.add(key)
                 return None
             try:
                 return await _store_inner(key, track, src, nice, bulk)
             finally:
                 await _release(name)
-        finally:
-            if not lock.locked() or not lock._waiters:  # drop idle locks
-                _locks.pop(name, None)
+    finally:  # only AFTER the lock is released, and only if nobody waits on it (popping inside let a second lock appear)
+        if not lock.locked() and not getattr(lock, "_waiters", None) and _locks.get(name) is lock:
+            _locks.pop(name, None)
 
 
 async def _mtproto_upload(path: str, title: str, artist: str, duration: int, caption: str, thumb: bytes | None, work: str):
