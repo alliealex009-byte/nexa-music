@@ -26,7 +26,7 @@ import time
 from datetime import datetime, timezone
 
 import config
-from services import rstore
+from services import clean, rstore
 
 log = logging.getLogger("bulk")
 
@@ -42,22 +42,14 @@ STALE = 1800
 WORKER = os.getenv("WORKER_NAME") or socket.gethostname()[:20]
 status = {"stored": 0, "failed": 0, "skipped": 0, "now": "", "last_error": "", "crawled_artists": 0, "crawl_note": "", "running": []}
 
-_BAD = re.compile(r"\b(karaoke|instrumental|cover version|covers?|slowed|reverb|sped up|nightcore|8d audio|mashup|bass boosted|jukebox|"
-                  r"non-?stop|podcast|ringtone|tribute|medley)\b", re.I)
 _OFFICIAL_TYPES = ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV")
 
 
 # ------------------------------------------------------------------------------------------------ keys and filters
-def _words(s: str) -> str:
-    s = re.sub(r"\(.*?\)|\[.*?\]", " ", s or "")  # "(From "Movie")", "[Official Audio]" ...
-    s = re.sub(r"\b(official|audio|video|lyrics?|lyrical|full song|hd|4k|feat\.?|ft\.?|with)\b", " ", s.lower())
-    return " ".join(re.findall(r"\w+", s))
-
-
 def song_hash(title: str, artist: str) -> str:
-    """Same song, whatever album / single / compilation it sits on: title words + FIRST artist."""
+    """Same TITLE = same song (any singer, any version). One-word titles also use the first singer. See services/clean.py."""
     first = re.split(r",|&| and | x | feat\.?| ft\.?", (artist or "").lower())[0]
-    return hashlib.sha1(f"{_words(title)}|{_words(first)}".encode()).hexdigest()[:14]
+    return clean.title_hash(title, first)
 
 
 def _seconds(it: dict) -> int:
@@ -82,10 +74,8 @@ def parse_track(it: dict, year: int | None = None, thumb: str = "", album: str =
         return None
     title = (it.get("title") or "").strip()
     artists = [a for a in (it.get("artists") or []) if a.get("name")]
-    if not title or not artists or _BAD.search(title):
-        return None
     d = _seconds(it)
-    if d < MIN_SECONDS or d > config.BULK_MAX_SECONDS:
+    if not title or not artists or not clean.is_clean(title, d, config.BULK_MAX_SECONDS, MIN_SECONDS):
         return None
     y = year or int(str(it.get("year") or 0)[:4] or 0) or 0
     th = thumb or ((it.get("thumbnails") or [{}])[-1].get("url") or "")
@@ -116,8 +106,9 @@ def _member(rec: dict) -> str:
 
 
 def _prio(rec: dict) -> int:
+    """Language phase first (1 Hindi/Bollywood, 2 Punjabi + Haryanvi, 3 other Indian, 4 the rest), then newest year first."""
     y = int(rec.get("y") or 0)
-    return 2100 - (y if 1900 < y <= 2100 else 1900)  # newest year first; unknown year last
+    return int(rec.get("p") or 3) * 1000 + 2100 - (y if 1900 < y <= 2100 else 1900)
 
 
 async def enqueue(rec: dict) -> int:
@@ -274,9 +265,22 @@ async def consume(idx: int = 0):
 
 
 # ------------------------------------------------------------------------------------------------ crawler
-SEED_QUERIES = tuple(f"{lang} {kind}" for lang in ("Bollywood", "Hindi", "Punjabi", "Haryanvi", "Bhojpuri", "Rajasthani", "Gujarati", "Marathi",
-                                                  "Bengali", "Tamil", "Telugu", "Kannada", "Malayalam", "English pop", "K-pop", "Latin")
-                     for kind in ("singer", "band", "rapper", "composer", "playback singer"))
+_KINDS = ("singer", "playback singer", "music composer", "band", "rapper", "ghazal singer", "sufi singer")
+PHASES = {
+    1: tuple(f"{lang} {k}" for lang in ("Bollywood", "Hindi") for k in _KINDS)
+    + ("90s Bollywood singer", "80s Bollywood singer", "old Hindi playback singer", "new Bollywood singer 2025", "Bollywood female singer",
+       "Bollywood male singer", "Hindi indie artist", "Hindi pop singer", "Kishore Kumar", "Lata Mangeshkar", "Mohammed Rafi", "Arijit Singh",
+       "Udit Narayan", "Kumar Sanu", "Alka Yagnik", "Sonu Nigam", "Shreya Ghoshal", "Pritam", "A. R. Rahman"),
+    2: tuple(f"{lang} {k}" for lang in ("Punjabi", "Haryanvi") for k in ("singer", "rapper", "band", "folk singer", "music producer")),
+    3: tuple(f"{lang} {k}" for lang in ("Bhojpuri", "Rajasthani", "Gujarati", "Marathi") for k in ("singer", "band", "folk singer")),
+    4: tuple(f"{lang} {k}" for lang in ("Bengali", "Tamil", "Telugu", "Kannada", "Malayalam", "English pop", "K-pop", "Latin") for k in ("singer", "band")),
+}
+SEEDQ = P + "seedq"
+SEED_QUERIES = tuple(q for qs in PHASES.values() for q in qs)
+
+
+def artists_key(phase: int) -> str:
+    return f"{ARTISTS}:{phase}"
 
 
 def album_ids(artist: dict) -> list[str]:
@@ -311,20 +315,31 @@ async def _ytm(fn: str, *a, **kw):
     return await asyncio.wait_for(asyncio.to_thread(getattr(client, fn), *a, **kw), 45)
 
 
+async def _next_artist() -> tuple[str, int]:
+    for ph in PHASES:  # Hindi first: the next phase starts only when the one before has nothing left
+        aid = rstore.s(await rstore.call("LPOP", artists_key(ph)))
+        if aid:
+            return aid, ph
+    return "", 0
+
+
 async def crawl_step(ytm=None, gap: float = 1.5) -> str:
     """One artist (or one seed search). Returns a short note. ytm(fn, *a, **kw) is replaceable for tests."""
     ytm = ytm or _ytm
-    aid = rstore.s(await rstore.call("LPOP", ARTISTS))
+    aid, phase = await _next_artist()
     if not aid:
-        q = random.choice(SEED_QUERIES)
-        found = await ytm("search", q, filter="artists", limit=30)
-        new = 0
-        for it in found or []:
-            bid = it.get("browseId")
-            if bid and int(await rstore.call("SADD", ARTIST_SEEN, bid)):
-                await rstore.call("RPUSH", ARTISTS, bid)
-                new += 1
-        return f"seed {q!r}: {new} new artists"
+        for ph, queries in PHASES.items():  # the first phase that still has an unused seed search
+            for q in queries:
+                if int(await rstore.call("SADD", SEEDQ, q)):
+                    found = await ytm("search", q, filter="artists", limit=30)
+                    new = 0
+                    for it in found or []:
+                        bid = it.get("browseId")
+                        if bid and int(await rstore.call("SADD", ARTIST_SEEN, bid)):
+                            await rstore.call("RPUSH", artists_key(ph), bid)
+                            new += 1
+                    return f"seed phase {ph} {q!r}: {new} new artists"
+        return "all seed searches done; waiting for new collaborators"
     artist = await ytm("get_artist", aid)
     albums = album_ids(artist)
     for sec in ("albums", "singles"):  # the page only shows a few: ask for the full lists
@@ -340,15 +355,16 @@ async def crawl_step(ytm=None, gap: float = 1.5) -> str:
             continue
         album = await ytm("get_album", bid)
         for rec in album_records(album):
+            rec["p"] = phase
             r = await enqueue(rec)
             queued += r == 1
             dup += r != 1
-        for a in artist_ids_of((album or {}).get("tracks") or []):  # collaborators: the crawl keeps growing by itself
+        for a in artist_ids_of((album or {}).get("tracks") or []):  # collaborators join the same phase: the crawl keeps growing by itself
             if int(await rstore.call("SADD", ARTIST_SEEN, a)):
-                await rstore.call("RPUSH", ARTISTS, a)
+                await rstore.call("RPUSH", artists_key(phase), a)
         await asyncio.sleep(gap)
     status["crawled_artists"] += 1
-    return f"artist {(artist or {}).get('name', aid)}: {queued} queued, {dup} already known"
+    return f"phase {phase} artist {(artist or {}).get('name', aid)}: {queued} queued, {dup} already known"
 
 
 async def crawl_loop():
@@ -462,8 +478,14 @@ async def report() -> str:
     if not d.get("ok"):
         return f"❌ Redis not reachable: {d.get('error', 'not configured (REDIS_URL)')}"
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    q, seen, work, arts, albs, mail = [int(await rstore.call(c, k)) for c, k in (("ZCARD", QUEUE), ("SCARD", SEEN), ("HLEN", WORK), ("LLEN", ARTISTS),
-                                                                                  ("SCARD", ALBUM_SEEN), ("XLEN", MAILBOX))]
+    arts = sum([int(await rstore.call("LLEN", artists_key(ph))) for ph in PHASES])
+    q, seen, work, albs, mail = [int(await rstore.call(c, k)) for c, k in (("ZCARD", QUEUE), ("SCARD", SEEN), ("HLEN", WORK), ("SCARD", ALBUM_SEEN),
+                                                                           ("XLEN", MAILBOX))]
+    phase = 0
+    for ph in PHASES:
+        if int(await rstore.call("LLEN", artists_key(ph))):
+            phase = ph
+            break
     st = {rstore.s(k): rstore.s(v) for k, v in zip(*[iter(await rstore.call("HGETALL", STAT) or [])] * 2)}
     td = {rstore.s(k): rstore.s(v) for k, v in zip(*[iter(await rstore.call("HGETALL", f"{STAT}:{day}") or [])] * 2)}
     on, crawl = await rstore.cfg_get("on", "1") == "1", await rstore.cfg_get("crawl", "1") == "1"
@@ -472,7 +494,8 @@ async def report() -> str:
             f"Stored: {st.get('stored', '0')} (today {td.get('stored', '0')}) · gave up: {st.get('gave_up', '0')} · skipped: {st.get('skipped', '0')}\n"
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
-            f"Crawler: {arts} artists waiting · {albs} albums read\n"
+            f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
+            f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi → 3 Bhojpuri/Rajasthani/Gujarati/Marathi → 4 the rest)\n"
             f"Mail-box for the main bot: {mail} · Redis memory {d.get('memory', '?')} · {d.get('ping_ms', '?')} ms")
 
 

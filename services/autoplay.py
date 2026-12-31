@@ -171,6 +171,9 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
         pass
     order = similar.rerank(last, order, radio_urls)  # the next song must be ALIKE: same singer, same language, YouTube Music's radio first
     fresh: list[Track] = []
+    same_mood = [t for t in order if not similar.clashes(last, t)]  # party stays party, sad stays sad
+    if len(same_mood) >= 3:
+        order = same_mood  # (if almost nothing fits the mood, keep everything so autoplay never stops)
     for t in order:
         key = song_key(t.title)
         if t.url in seen_urls or not good_pick(t, last) or (t.duration and t.duration > config.MAX_TRACK_MINUTES * 60):

@@ -45,6 +45,33 @@ def script_of(text: str) -> str:
     return "latn"
 
 
+_MOODS = {
+    "party": r"party|dance|dj\b|nacho|nach\b|thumka|bhangra|club|beat|dhol|garba|dandiya|item|desi bass|hookup|balam pichkari|\bnach|पार्टी|नाच|डांस|ठुमका|भांगड़ा|गरबा",
+    "sad": r"sad|dard|judai|bewafa|bewafai|tanha|tanhai|alvida|aansu|ansu|gham|ghum|heartbreak|broken|rula|rulaya|toot|bichad|yaad|dil toota|उदास|दर्द|जुदाई|बेवफा|तन्हा|अलविदा|आंसू|ग़म|गम|रुला|याद",
+    "romantic": r"love|pyar|pyaar|ishq|ishk|mohabbat|romantic|dil\b|tum hi|tera|humsafar|इश्क|प्यार|मोहब्बत|रोमांटिक",
+    "devotional": r"bhajan|aarti|shiv|krishna|ram\b|hanuman|chalisa|gurbani|shabad|mantra|ganesh|devi|mata|sai baba|भजन|आरती|शिव|कृष्ण|राम|हनुमान|चालीसा|गुरबाणी|शबद|मंत्र|गणेश|माता",
+    "patriotic": r"desh|vande|mataram|bharat|tiranga|jai hind|देश|वंदे|मातरम|भारत|तिरंगा",
+}
+_MOOD_RE = {k: re.compile(v, re.I) for k, v in _MOODS.items()}
+_CLASH = {("party", "sad"), ("party", "devotional"), ("sad", "party"), ("sad", "devotional"), ("devotional", "party"),
+          ("devotional", "sad"), ("devotional", "romantic"), ("romantic", "party"), ("romantic", "devotional"),
+          ("patriotic", "sad"), ("sad", "patriotic"), ("party", "patriotic"), ("patriotic", "party")}
+
+
+def mood_of(t: Track) -> str:
+    """party / sad / romantic / devotional / patriotic from the title (and channel). '' when nothing tells."""
+    text = f"{t.title or ''} {getattr(t, 'channel', '') or ''}"
+    for m in ("devotional", "party", "sad", "patriotic", "romantic"):
+        if _MOOD_RE[m].search(text):
+            return m
+    return ""
+
+
+def clashes(last: Track, cand: Track) -> bool:
+    a, b = mood_of(last), mood_of(cand)
+    return bool(a and b and (a, b) in _CLASH)
+
+
 def fit(last: Track, cand: Track, radio_urls: set[str] | frozenset = frozenset()) -> float:
     """~ -1 (a different kind of song) up to ~2.5 (same singer, same language, in YouTube Music's radio for this song)."""
     score = 0.0
@@ -56,6 +83,9 @@ def fit(last: Track, cand: Track, radio_urls: set[str] | frozenset = frozenset()
             score += 0.3
     if cand.url in radio_urls:
         score += 0.8
+    ml, mc = mood_of(last), mood_of(cand)
+    if ml and mc:
+        score += 1.0 if ml == mc else (-2.0 if (ml, mc) in _CLASH else 0.0)
     sl, sc = script_of(last.title), script_of(cand.title)
     if sl != "latn" or sc != "latn":
         score += 0.4 if sl == sc else -0.8  # Hindi -> Hindi good, Hindi -> Korean / Tamil drift is not

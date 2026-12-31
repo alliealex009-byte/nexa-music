@@ -219,6 +219,8 @@ def schedule(track: Track, src: str):
     """Fire and forget: after a song starts playing, convert + upload it in the background."""
     if not enabled() or not src:
         return
+    if not getattr(track, "requested_by", 0):  # autoplay / radio / trending: nobody asked for it, the main server does not store it
+        return
     key = key_for(track)
     if not key or key in _storing or (track.duration and track.duration > config.VAULT_MAX_SECONDS):
         return

@@ -138,6 +138,10 @@ def parse_item(item: dict) -> dict | None:
     album = item.get("album")
     album = (album.get("name") if isinstance(album, dict) else album) or ""
     secs = _secs(item)
+    from services import clean
+
+    if not clean.is_clean(title, secs, config.BULK_MAX_SECONDS, 60):  # no playlists / compilations / remixes / lofi / live: one clean song
+        return None
     thumbs = item.get("thumbnails") or []
     return {
         "video_id": vid, "title": title, "artist": artists, "album": album,
@@ -223,7 +227,7 @@ class Store:
 
     async def get_vault_mode(self) -> str:
         d = await self.meta.find_one({"_id": "stats"}) or {}
-        return d.get("vault_mode") or "both"
+        return d.get("vault_mode") or "worker"  # the main server only plays for users; the workers do the saving
 
     async def mark_vault(self, video_id: str, status: str):
         await self.coll.update_one({"video_id": video_id}, {"$set": {"vault_status": status}})
