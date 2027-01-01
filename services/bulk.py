@@ -108,7 +108,8 @@ def _member(rec: dict) -> str:
 def _prio(rec: dict) -> int:
     """Phase first (1 Hindi/Bollywood, 2 Punjabi + Haryanvi, 3 global hits), then newest year first. Other languages are never bulk-downloaded."""
     y = int(rec.get("y") or 0)
-    return int(rec.get("p") or 3) * 1000 + 2100 - (y if 1900 < y <= 2100 else 1900)
+    p = rec.get("p")
+    return (3 if p is None else int(p)) * 1000 + 2100 - (y if 1900 < y <= 2100 else 1900)
 
 
 async def enqueue(rec: dict) -> int:
@@ -201,7 +202,7 @@ def _delete_later(path: str, delay: float = 5.0):
 
 
 TOP_PER_ARTIST = 20  # global hits phase: this many songs per international artist
-ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi", "bhojpuri"}, 2: {"punjabi", "haryanvi", "bhojpuri", "hindi"}, 3: {"english"}}
+ALLOWED_LANGS = {0: {"hindi", "punjabi", "haryanvi", "bhojpuri", "english"}, 1: {"hindi", "punjabi", "haryanvi", "bhojpuri"}, 2: {"punjabi", "haryanvi", "bhojpuri", "hindi"}, 3: {"english"}}
 
 
 async def _language(rec: dict) -> "str | None":
@@ -234,12 +235,12 @@ async def process(rec: dict, fetch=None, store=None, lang_fn=None) -> tuple[str,
         lang_fn = _language
     if lang_fn:
         lang = await lang_fn(rec)
-        ph = int(rec.get("p") or 1)
+        ph = 1 if rec.get("p") is None else int(rec["p"])
         if lang is None:
             return "later", "JioSaavn is not answering, cannot check the language: put back, no try used"
         if lang and lang not in ALLOWED_LANGS.get(ph, ALLOWED_LANGS[1]):
             return "skipped", f"language {lang}: only downloaded when a user asks"
-        if not lang and ph in (1, 2):
+        if not lang and (ph in (1, 2) or (ph == 0 and not rec.get("g"))):
             return "skipped", "cannot confirm it is Hindi / Punjabi / Haryanvi: only downloaded when a user asks"
     track.ytdlp_only = True  # the official YouTube recording, never a JioSaavn look-alike
     try:
@@ -557,13 +558,20 @@ async def import_chart(rows: list[dict], year: int, ytm=None, gap: float = 1.2, 
         elif not rec:
             res["skipped"] += 1
         else:
-            rec["p"] = 1
+            rec["p"] = 0
             r = await enqueue(rec)
             res["queued" if r == 1 else "known"] += 1
         if progress and i % 20 == 19:
             await progress(res)
         await asyncio.sleep(gap)
     return res
+
+
+async def _chart_step() -> str | None:
+    """YouTube Charts first: while any chart is missing or a week old, the crawler does only that."""
+    from services import charts
+
+    return await charts.step()
 
 
 async def crawl_loop():
@@ -582,7 +590,7 @@ async def crawl_loop():
                         status["crawl_note"] = "resting: enough songs are waiting"
                         pause = 60
                     else:
-                        status["crawl_note"] = await sweep_step() or await crawl_step()
+                        status["crawl_note"] = (await _chart_step() if await rstore.cfg_get("charts", "1") == "1" else None) or await sweep_step() or await crawl_step()
                         log.info("crawl: %s", status["crawl_note"])
                         pause = float(await rstore.cfg_get("crawl_pace", "3")) * (0.7 + 0.6 * random.random())
         except asyncio.CancelledError:
