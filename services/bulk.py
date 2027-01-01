@@ -525,6 +525,23 @@ def chart_year(name: str, explicit: int = 0) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _pick(found: list, title: str, artists: list[str], seconds: int = 0) -> dict | None:
+    """The official YouTube Music song that really is this title + singer. When the length is known it decides between equal matches."""
+    from services import audio_provider
+
+    names = [a.lower() for a in artists if a.strip()]
+    ok = []
+    for it in found or []:
+        its = " ".join(a.get("name", "") for a in it.get("artists") or []).lower()
+        if audio_provider._title_match(title, it.get("title") or "", close_length=True) and any(n.split()[0] in its for n in names if n.split()):
+            ok.append(it)
+    if seconds:
+        close = [it for it in ok if not _seconds(it) or abs(_seconds(it) - seconds) <= 15]
+        if close:
+            return close[0]
+    return ok[0] if ok else None
+
+
 async def import_chart(rows: list[dict], year: int, ytm=None, gap: float = 1.2, progress=None) -> dict:
     """Queue the songs of one chart week, in chart order, under that year. Each row is looked up on YouTube Music (official audio version
     with its real length); rows that are already known are not looked up again."""
@@ -545,13 +562,7 @@ async def import_chart(rows: list[dict], year: int, ytm=None, gap: float = 1.2, 
             res["unresolved"] += 1
             await asyncio.sleep(gap * 3)
             continue
-        pick = None
-        names = [a.lower() for a in row["artists"]]
-        for it in found or []:
-            its = " ".join(a.get("name", "") for a in it.get("artists") or []).lower()
-            if audio_provider._title_match(row["title"], it.get("title") or "", close_length=True) and any(n.split()[0] in its for n in names if n.split()):
-                pick = it
-                break
+        pick = _pick(found, row["title"], row["artists"])
         rec = parse_track(pick, year=year) if pick else None
         if not pick:
             res["unresolved"] += 1
@@ -571,7 +582,126 @@ async def _chart_step() -> str | None:
     """YouTube Charts first: while any chart is missing or a week old, the crawler does only that."""
     from services import charts
 
-    return await charts.step()
+    try:
+        return await charts.step()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001  (the chart site refuses: never hold the rest of the catalogue back)
+        log.info("charts: %s", str(e)[:120])
+        return None
+
+
+
+# ------------------------------------------------------------------------------------------------ the Indian songs catalogue file
+# catalog/indian_catalog.csv.gz is built from public datasets (YouTube Charts, Spotify, iTunes, Bollywood): p (0 charts, 1 Hindi, 2 Punjabi /
+# Haryanvi / Bhojpuri), year, title, artists, an optional YouTube video id and length. It is sorted: charts first, then Hindi 2026 -> 1990, then
+# Punjabi / Haryanvi / Bhojpuri 2026 -> 1990, most popular first. Every row is looked up on YouTube Music (official audio version) and queued.
+CATALOG_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "catalog", "indian_catalog.csv.gz")
+SRC, SRC_VER, SRC_LOAD = P + "src", P + "src_ver", P + "src_load"
+SRC_BATCH, SRC_PAR = 12, 3
+
+
+_sha_cache: dict = {}
+
+
+def _file_sha(path: str) -> str:
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _sha_cache.get("k") != key:
+        _sha_cache["k"], _sha_cache["v"] = key, hashlib.sha1(open(path, "rb").read()).hexdigest()[:12]
+    return _sha_cache["v"]
+
+
+def catalog_rows(path: str = CATALOG_FILE) -> tuple[str, list[dict]]:
+    import csv
+    import gzip
+    import io
+
+    raw = open(path, "rb").read()
+    rows = list(csv.DictReader(io.StringIO(gzip.decompress(raw).decode("utf-8", "replace"))))
+    return hashlib.sha1(raw).hexdigest()[:12], rows
+
+
+async def load_catalog(path: str | None = None, force: bool = False) -> int:
+    """Put the file's rows into Redis once (ZADD NX: a row that is already there, or was already used, keeps its place). Returns rows added."""
+    path = path or CATALOG_FILE
+    if not os.path.exists(path):
+        return 0
+    sha = _file_sha(path)
+    if not force and rstore.s(await rstore.call("GET", SRC_VER)) == sha:
+        return 0
+    if not await rstore.call("SET", SRC_LOAD, "1", "NX", "EX", 600):
+        return 0  # another machine is loading it
+    try:
+        ver, rows = await asyncio.to_thread(catalog_rows, path)
+        added = 0
+        for i in range(0, len(rows), 400):
+            args = ["ZADD", SRC, "NX"]
+            for j, r in enumerate(rows[i:i + 400], i):
+                args += [j, json.dumps({k: r[k] for k in ("p", "y", "t", "a", "v", "d")}, ensure_ascii=False, separators=(",", ":"))]
+            added += int(await rstore.call(*args))
+        await rstore.call("SET", SRC_VER, ver)
+        return added
+    finally:
+        await rstore.call("DEL", SRC_LOAD)
+
+
+async def _row_to_record(ytm, row: dict) -> tuple[str, dict | None]:
+    """('queued'|'known'|'missing', record). Raises when YouTube Music cannot be asked (the row must be tried again later)."""
+    from services import audio_provider
+
+    title, artists = row["t"], [x.strip() for x in re.split(r"\s*(?:&|,| feat\.?| ft\.?| x |;)\s*", row["a"]) if x.strip()] or [row["a"]]
+    year, phase, secs = int(row.get("y") or 0), int(row.get("p") or 1), int(float(row.get("d") or 0))
+    if await rstore.call("SISMEMBER", SEEN_A, song_hash(title, artists[0])):
+        return "known", None
+    found = await ytm("search", f"{title} {artists[0]}", filter="songs", limit=6)
+    pick = _pick(found, title, artists, secs)
+    rec = parse_track(pick, year=year) if pick else None
+    if not pick and row.get("v"):  # not found as a song: the dataset's own YouTube video, only when its title really is this song
+        det = ((await ytm("get_song", row["v"])) or {}).get("videoDetails") or {}
+        if det and audio_provider._title_match(title, det.get("title") or "", close_length=True):
+            rec = parse_track({"videoId": row["v"], "title": title, "artists": [{"name": n} for n in artists], "videoType": det.get("musicVideoType"),
+                               "duration_seconds": int(det.get("lengthSeconds") or 0), "thumbnails": (det.get("thumbnail") or {}).get("thumbnails") or [{}]},
+                              year=year)
+    if not rec:
+        return "missing", None
+    rec["p"] = phase
+    rec["g"] = 0
+    return ("queued" if await enqueue(rec) == 1 else "known"), rec
+
+
+async def src_step(ytm=None, batch: int = SRC_BATCH, par: int = SRC_PAR) -> str | None:
+    """Take the next rows of the catalogue file and queue them for download. None = the whole file is used up."""
+    ytm = ytm or _ytm
+    if int(await rstore.call("ZCARD", SRC)) == 0:
+        await load_catalog()
+    got = await rstore.call("ZPOPMIN", SRC, batch)
+    pairs = list(zip(got[0::2], got[1::2])) if got else []
+    if not pairs:
+        return None
+    res = {"queued": 0, "known": 0, "missing": 0, "retry": 0}
+    sem = asyncio.Semaphore(par)
+
+    async def one(member, score):
+        async with sem:
+            try:
+                row = json.loads(rstore.s(member))
+                kind, _ = await _row_to_record(ytm, row)
+                res[kind] += 1
+                await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                await rstore.call("ZADD", SRC, "NX", rstore.s(score), member)
+                raise
+            except Exception:  # noqa: BLE001
+                res["retry"] += 1
+                await rstore.call("ZADD", SRC, "NX", rstore.s(score), member)
+
+    await asyncio.gather(*(one(m, sc) for m, sc in pairs))
+    await rstore.pipeline([["HINCRBY", STAT, f"src_{k}", v] for k, v in res.items() if v])
+    if res["retry"] > len(pairs) // 2:
+        raise RuntimeError("YouTube Music search is refusing: resting")
+    left = int(await rstore.call("ZCARD", SRC))
+    return f"catalogue: {res['queued']} queued, {res['known']} known, {res['missing']} not found ({left} rows left)"
 
 
 async def crawl_loop():
@@ -590,7 +720,9 @@ async def crawl_loop():
                         status["crawl_note"] = "resting: enough songs are waiting"
                         pause = 60
                     else:
-                        status["crawl_note"] = (await _chart_step() if await rstore.cfg_get("charts", "1") == "1" else None) or await sweep_step() or await crawl_step()
+                        status["crawl_note"] = ((await _chart_step() if await rstore.cfg_get("charts", "1") == "1" else None)
+                                                or (await src_step() if await rstore.cfg_get("catalog", "1") == "1" else None)
+                                                or await sweep_step() or await crawl_step())
                         log.info("crawl: %s", status["crawl_note"])
                         pause = float(await rstore.cfg_get("crawl_pace", "3")) * (0.7 + 0.6 * random.random())
         except asyncio.CancelledError:
@@ -701,6 +833,8 @@ async def report() -> str:
             f"Stored: {st.get('stored', '0')} (today {td.get('stored', '0')}) · gave up: {st.get('gave_up', '0')} · skipped: {st.get('skipped', '0')}\n"
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
+            f"Indian songs file (YouTube Charts + Spotify + iTunes + Bollywood datasets, Hindi first, 2026 \u2192 1990): {int(await rstore.call('ZCARD', SRC))} rows waiting"
+            f" \u00b7 queued {st.get('src_queued', '0')} \u00b7 already known {st.get('src_known', '0')} \u00b7 not found {st.get('src_missing', '0')}\n"
             f"Year sweep (YouTube Music top lists, 2026 → 1990, Hindi first): step {int(rstore.s(await rstore.call('GET', SWEEP_POS)) or 0)} of {len(sweep_plan())}\n"
             f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
             f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi+Bhojpuri → 3 global all-time hits; other languages only when a user asks)\n"
