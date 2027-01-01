@@ -119,8 +119,8 @@ async def fetch_json(c: dict, post=None) -> dict:
     rl = relays()
     order = [(rl[(next(_rr) + i) % len(rl)], True) for i in range(len(rl))] if rl else []
     order.append((API, False))
-    err = "nothing tried"
-    for target, via in order:
+    errs: list[str] = []
+    for n, (target, via) in enumerate(order, 1):
         try:
             if via:
                 url = target + ("&" if "?" in target else "?") + "url=" + urllib.parse.quote(API, safe="")
@@ -129,8 +129,8 @@ async def fetch_json(c: dict, post=None) -> dict:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            err = f"{type(e).__name__}: {str(e)[:60]}"
-    raise RuntimeError(err)
+            errs.append(f"{'relay ' + str(n) if via else 'direct'}: {str(e)[:40]}")
+    raise RuntimeError("; ".join(errs) or "nothing tried")
 
 
 async def step(ytm=None, post=None, gap: float = 1.0, year: int | None = None) -> str | None:
