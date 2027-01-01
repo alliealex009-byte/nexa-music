@@ -419,6 +419,11 @@ async def bulk_cmd(client, message):
             await rstore.cfg_set("on", "1" if a[0] == "on" else "0")
         elif a[:1] == ["crawl"] and a[1:2] in (["on"], ["off"]):
             await rstore.cfg_set("crawl", "1" if a[1] == "on" else "0")
+        elif a[:1] == ["catalog"] and a[1:2] in (["on"], ["off"]):
+            await rstore.cfg_set("catalog", "1" if a[1] == "on" else "0")
+        elif a[:1] == ["catalog"] and a[1:2] == ["reload"]:
+            n = await bulk.load_catalog(force=True)
+            return await message.reply_text(f"📚 Indian songs file: {n} new row(s) added to the waiting list.")
         elif a[:1] == ["charts"] and a[1:2] in (["on"], ["off"]):
             await rstore.cfg_set("charts", "1" if a[1] == "on" else "0")
         elif a[:1] == ["charts"] and a[1:2] == ["now"]:
@@ -439,7 +444,7 @@ async def bulk_cmd(client, message):
             d = await rstore.diagnostics()
             return await message.reply_text(f"Redis: {'✅' if d.get('ok') else '❌ ' + d.get('error', '')} · ping {d.get('ping_ms', '—')} ms · memory {d.get('memory', '?')} · "
                                             f"connections made {d['connects']} · errors {d['errors']}")
-        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed · /bulk clearqueue · /bulk charts on|off|now")
+        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed · /bulk clearqueue · /bulk charts on|off|now · /bulk catalog on|off|reload")
     except Exception as e:  # noqa: BLE001
         await message.reply_text(f"❌ Redis problem: {type(e).__name__}: {str(e)[:100]}")
 
