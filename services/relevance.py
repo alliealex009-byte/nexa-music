@@ -81,10 +81,18 @@ def _significant(words: list[str]) -> list[str]:
     return sig or words
 
 
+def _fold(w: str) -> str:
+    """Spelling-neutral form: ishq/ishk, ruswa/ruswaa, pawan/pavan, mein/men, dukh/dukha all sound alike in Hinglish."""
+    w = w.replace("q", "k").replace("w", "v").replace("ph", "f").replace("ck", "k").replace("ee", "i").replace("oo", "u")
+    w = re.sub(r"(.)\1+", r"\1", w)  # aa -> a, ll -> l
+    w = w.replace("ai", "e").replace("ein", "en")
+    return w
+
+
 def _same(a: str, b: str) -> bool:
     if a == b:
         return True
-    a, b = a.replace("w", "v"), b.replace("w", "v")  # pawan / pavan
+    a, b = _fold(a), _fold(b)
     if a == b:
         return True
     if len(a) < 4 or len(b) < 4 or a[0] != b[0]:
