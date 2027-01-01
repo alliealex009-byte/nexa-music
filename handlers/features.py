@@ -447,7 +447,7 @@ async def bulk_cmd(client, message):
 _chart_jobs: dict[str, dict] = {}
 
 
-@Client.on_message(filters.command(["chart"]))
+@Client.on_message(filters.command(["chart", "charts"]))
 async def chart_cmd(client, message):
     """Owner only: send a YouTube Charts CSV (charts.youtube.com -> a week -> the download arrow) or a ZIP of several CSVs with the caption
     /chart (or reply to the file with /chart). The songs are queued for the workers in chart order, under the year of the chart week."""
@@ -463,34 +463,46 @@ async def chart_cmd(client, message):
         st = _chart_jobs.get("last")
         return await message.reply_text(
             "📈 <b>YouTube Charts import</b>\nOpen charts.youtube.com → Top songs → pick a week → press the download arrow, then send me the CSV file "
-            "(or a ZIP of several CSVs) with the caption <code>/chart</code>. The year comes from the file name (…20190912.csv = 2019); "
+            "(or several CSVs sent together, or a ZIP) with the caption <code>/chart</code> (<code>/charts</code> works too). The year comes from the file name (…20190912.csv = 2019); "
             "add a year to override: <code>/chart 2019</code>.\nThe songs are queued in chart order for the workers (only Hindi / Punjabi / Haryanvi / "
             "Bhojpuri are downloaded, as before).\n" + (f"\nLast import: {st['text']}" if st else ""))
     if not rstore.enabled():
         return await message.reply_text("❌ Redis is not set up (REDIS_URL).")
-    doc = holder.document
-    if (doc.file_size or 0) > 20 * 1024 * 1024:
-        return await message.reply_text("❌ That file is too big.")
+    holders = [holder]
+    if getattr(holder, "media_group_id", None):  # several files sent together as one album: take them all
+        try:
+            holders = [m for m in await client.get_media_group(holder.chat.id, holder.id) if m.document] or [holder]
+        except Exception:  # noqa: BLE001
+            holders = [holder]
     explicit = int(message.command[1]) if len(message.command) > 1 and message.command[1].isdigit() else 0
-    buf = await client.download_media(holder, in_memory=True)
-    data = bytes(buf.getbuffer()) if hasattr(buf, "getbuffer") else bytes(buf)
     files: list[tuple[str, str]] = []
-    if (doc.file_name or "").lower().endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            for n in sorted(z.namelist()):
-                if n.lower().endswith(".csv"):
-                    files.append((n, z.read(n).decode("utf-8", "replace")))
-    else:
-        files.append((doc.file_name or "chart.csv", data.decode("utf-8", "replace")))
+    seen_text: set[int] = set()
+    for h in holders[:40]:
+        doc = h.document
+        if (doc.file_size or 0) > 20 * 1024 * 1024:
+            continue
+        buf = await client.download_media(h, in_memory=True)
+        data = bytes(buf.getbuffer()) if hasattr(buf, "getbuffer") else bytes(buf)
+        if (doc.file_name or "").lower().endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for n in sorted(z.namelist()):
+                    if n.lower().endswith(".csv"):
+                        files.append((n, z.read(n).decode("utf-8", "replace")))
+        else:
+            files.append((doc.file_name or "chart.csv", data.decode("utf-8", "replace")))
     plan = []
     for name, text in files:
+        if hash(text) in seen_text:  # the same file sent twice
+            continue
+        seen_text.add(hash(text))
         rows, year = bulk.parse_chart_csv(text), bulk.chart_year(name, explicit)
         if rows and year:
             plan.append((name, year, rows))
     if not plan:
         return await message.reply_text("❌ No chart rows found. I need the CSV from charts.youtube.com (Rank, Track Name, Artist Names … columns) and a year "
                                         "in the file name (e.g. …20190912.csv) or <code>/chart 2019</code>.")
-    plan.sort(key=lambda x: -x[1])  # newest year first
+    plan.sort(key=lambda x: x[0], reverse=True)
+    plan.sort(key=lambda x: -x[1])  # newest year first, and inside a year the newest week first
     status = await message.reply_text(f"📈 {len(plan)} chart(s), {sum(len(p[2]) for p in plan)} rows: looking the songs up (about 1 s each), the workers start downloading as they are queued.")
 
     async def run():
