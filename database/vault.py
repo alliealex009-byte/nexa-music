@@ -53,7 +53,13 @@ async def all_titles() -> list[tuple[str, str, str]]:
 
 async def forget_many(keys: list[str]) -> None:
     """Drop records (and their same-song alias rows) here and in the shared MongoDB. Posts in the channel stay."""
+    file_ids = []
     async with connect() as db:
+        for k in keys:
+            cur = await db.execute("SELECT file_id FROM vault WHERE key=?", (k,))
+            row = await cur.fetchone()
+            if row and row[0]:
+                file_ids.append(row[0])
         for k in keys:
             await db.execute("DELETE FROM vault_query WHERE key=?", (k,))
             await db.execute("DELETE FROM vault WHERE key LIKE 'n:%' AND file_id IN (SELECT file_id FROM vault WHERE key=?)", (k,))
@@ -61,7 +67,10 @@ async def forget_many(keys: list[str]) -> None:
         await db.commit()
     if config.MONGO_URL:
         try:
-            await (await _mongo_col()).delete_many({"_id": {"$in": keys}})
+            col = await _mongo_col()
+            await col.delete_many({"_id": {"$in": keys}})
+            if file_ids:  # the same-song alias rows (n:...) point at the same file: they go too
+                await col.delete_many({"file_id": {"$in": file_ids}})
         except Exception as e:  # noqa: BLE001
             log.info("Mongo vault delete failed: %s", type(e).__name__)
 
