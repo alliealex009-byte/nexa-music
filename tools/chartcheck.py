@@ -39,10 +39,11 @@ async def main():
         if not c:
             continue
         print("chart", charts.chart_key(c))
-        for i, r in enumerate(charts.relays(), 1):
-            url = r + ("&" if "?" in r else "?") + "url=" + urllib.parse.quote(charts.API, safe="")
-            await one(f"  relay {i}", url, dict(hdr, **{"X-Proxy-Secret": secret}), charts.body(c))
-        await one("  direct ", charts.API, hdr, charts.body(c))
+        for ver in charts.VERSIONS:
+            for i, r in enumerate(charts.relays(), 1):
+                url = r + ("&" if "?" in r else "?") + "url=" + urllib.parse.quote(charts.api(), safe="")
+                await one(f"  relay {i} v{ver}", url, dict(hdr, **{"X-Proxy-Secret": secret}), charts.body(c, ver))
+            await one(f"  direct  v{ver}", charts.api(), hdr, charts.body(c, ver))
         break
 
 
