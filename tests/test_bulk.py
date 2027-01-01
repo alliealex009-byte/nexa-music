@@ -196,7 +196,7 @@ def test_other_language_is_skipped_but_unknown_and_hindi_pass():
 
     async def lang_err(r):
         return None
-    assert asyncio.run(bulk.process(rec, fetch, store, lang_err))[0] == "failed"
+    assert asyncio.run(bulk.process(rec, fetch, store, lang_err))[0] == "later"
     assert asyncio.run(bulk.process(rec, fetch, store, lang_en))[0] == "skipped"  # english only in the global-hits phase
     assert asyncio.run(bulk.process({**rec, "p": 3}, fetch, store, lang_en))[0] == "stored"
 
@@ -251,6 +251,101 @@ def test_year_sweep_order_and_clear_queue():
         assert got["y"] == 2026 and got["p"] == 1
         assert await bulk.clear_queue() == 1 and int(await rstore.call("ZCARD", bulk.QUEUE)) == 0
         assert await bulk.enqueue({"id": "sg000000001", "t": "Apna Bana Le", "a": "Arijit Singh", "d": 260, "y": 2026, "th": "", "al": ""}) == 1  # forgotten: can be queued again
+    run(go())
+
+CHART_CSV = """Rank,Previous Rank,Track Name,Artist Names,Periods on Chart,Views,Growth,YouTube URL
+1,2,Pachtaoge,Arijit Singh & B Praak,3,62570325,0.07%,https://www.youtube.com/watch?v=PVxc5mIHVuQ
+2,4,Psycho Saiyaan,Tanishk Bagchi & Dhvani Bhanushali & Sachet & Parmpara,10,28780289,0.1%,https://www.youtube.com/watch?v=G81Ospnlctw
+46,60,Dhagala Lagali (Meet Bros Mika Singh & Jyotica Tangri),Meet Bros. & Mika Singh,3,4214210,0.04%,n/a
+"""
+
+
+def test_chart_csv_parse_year_and_import():
+    rows = bulk.parse_chart_csv(CHART_CSV)
+    assert [r["title"] for r in rows] == ["Pachtaoge", "Psycho Saiyaan", "Dhagala Lagali (Meet Bros Mika Singh & Jyotica Tangri)"]
+    assert rows[0]["artists"] == ["Arijit Singh", "B Praak"] and rows[0]["vid"] == "PVxc5mIHVuQ" and rows[2]["vid"] == ""
+    assert bulk.chart_year("youtube-charts-top-songs-in-weekly-20190912.csv") == 2019 and bulk.chart_year("x.csv", 2024) == 2024 and bulk.chart_year("x.csv") == 0
+
+    async def ytm(fn, q, **kw):
+        if "Pachtaoge" in q:
+            return [{"videoId": "PVxc5mIHVu1", "title": "Pachtaoge", "artists": [{"name": "Arijit Singh"}, {"name": "B Praak"}], "duration_seconds": 270,
+                     "videoType": "MUSIC_VIDEO_TYPE_ATV", "year": "2019"}]
+        if "Psycho" in q:
+            return [{"videoId": "PSYCHOSAIY1", "title": "Psycho Saiyaan", "artists": [{"name": "Tanishk Bagchi"}], "duration_seconds": 140,
+                     "videoType": "MUSIC_VIDEO_TYPE_ATV"}]   # too short: not queued
+        return []
+
+    async def go():
+        await clean()
+        r = await bulk.import_chart(rows, 2019, ytm, gap=0)
+        assert r["queued"] == 1 and r["skipped"] == 1 and r["unresolved"] == 1, r
+        got = await bulk.claim()
+        assert got["id"] == "PVxc5mIHVu1" and got["y"] == 2019 and got["p"] == 0
+        r2 = await bulk.import_chart(rows, 2019, ytm, gap=0)          # the same week again: nothing new
+        assert r2["queued"] == 0
+    run(go())
+
+
+def test_charts_first_fetch_relay_fallback_and_order():
+    from services import charts
+    import os
+    os.environ["CF_PROXY_URLS"] = "https://a.workers.dev/,https://b.workers.dev/"
+    os.environ["CF_PROXY_SECRET"] = "s"
+    os.environ["YTM_CHARTS_URLS"] = "https://charts.youtube.com/charts/TopSongs/in/weekly/20261217,https://charts.youtube.com/charts/TopSongs/in/,https://charts.youtube.com/charts/TopSongs/"
+    assert charts.parse_url("https://charts.youtube.com/charts/TopSongs/")["country"] == "global"
+    assert charts.parse_url("https://charts.youtube.com/charts/TopSongs/in/weekly/20261217") == {"type": "TRACKS", "country": "in", "period": "WEEKLY"}
+    answer = {"contents": [{"x": {"trackViews": [
+        {"encryptedVideoId": "AAAAAAAAAA1", "name": "Kesariya", "artists": [{"name": "Arijit Singh"}], "rank": 1},
+        {"encryptedVideoId": "AAAAAAAAAA2", "name": {"runs": [{"text": "Apna Bana Le"}]}, "artists": [{"name": "Arijit Singh"}, {"name": "Sachin-Jigar"}]},
+        {"encryptedVideoId": "AAAAAAAAAA1", "name": "Kesariya", "artists": [{"name": "Arijit Singh"}]},
+        {"name": "no id here", "artists": [{"name": "X"}]}]}}]}
+    rows = charts.harvest(answer)
+    assert [r["id"] for r in rows] == ["AAAAAAAAAA1", "AAAAAAAAAA2"] and rows[1]["t"] == "Apna Bana Le" and rows[1]["a"] == ["Arijit Singh", "Sachin-Jigar"]
+    calls = []
+
+    async def post(url, headers, payload):
+        calls.append(url)
+        if "workers.dev" in url:
+            raise RuntimeError("HTTP 403")          # both relays down -> direct request
+        assert payload["browseId"] and "chart_params_country_code" in payload["query"]
+        return answer
+
+    async def ytm(fn, vid):
+        return {"videoDetails": {"lengthSeconds": "250", "thumbnail": {"thumbnails": [{"url": "http://t/x.jpg"}]}}}
+
+    async def go():
+        await clean()
+        note = await charts.step(ytm, post, gap=0, year=2027)
+        assert "2 queued" in note, note
+        assert sum("workers.dev" in c for c in calls) == 2 and calls[-1].startswith("https://charts.youtube.com")
+        await bulk.enqueue({"id": "SWEEPSONG01", "t": "Old Hit", "a": "Lata Mangeshkar", "d": 300, "y": 2027, "p": 1})
+        first = await bulk.claim()
+        assert first["id"] == "AAAAAAAAAA1" and first["p"] == 0          # charts come before the year sweep
+        assert (await bulk.claim())["id"] == "AAAAAAAAAA2"
+        n2 = await charts.step(ytm, post, gap=0, year=2027)              # next chart (in, weekly is the same key -> global next)
+        assert n2 and "global" in n2, n2
+        assert await charts.step(ytm, post, gap=0, year=2027) is None     # all fetched: the normal catalogue goes on
+    run(go())
+
+
+def test_language_check_down_puts_song_back_without_using_a_try():
+    rec = {"id": "abcdefghijk", "t": "Kesariya", "a": "Arijit Singh", "d": 240, "p": 1}
+
+    async def fetch(t):
+        return "/tmp/x.mp3"
+
+    async def store(k, t, s):
+        return {"ok": 1}
+
+    async def lang_err(r):
+        return None
+
+    async def go():
+        await clean()
+        out, _ = await bulk.process(rec, fetch, store, lang_err)
+        assert out == "later"
+        await bulk.finish(rec, out)
+        assert int(await rstore.call("ZCARD", bulk.QUEUE)) == 1 and await rstore.call("HGET", bulk.TRIES, rec["id"]) is None
     run(go())
 
 
