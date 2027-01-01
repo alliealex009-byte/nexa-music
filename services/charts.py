@@ -21,7 +21,14 @@ from services import bulk, rstore
 
 log = logging.getLogger(__name__)
 
-API = "https://charts.youtube.com/youtubei/v1/browse?alt=json"
+# The public key the charts web page itself sends (not a secret; same for everybody). Override with YTM_CHARTS_KEY if YouTube changes it.
+KEY = os.getenv("YTM_CHARTS_KEY") or "AIzaSyCzEW7JUJdSql0-2V4tHUb6laYm4iAE_dM"
+VERSIONS = ("2.0", "0.2")  # client versions that were seen working; the second is tried when the first is refused
+
+
+def api() -> str:
+    return "https://charts.youtube.com/youtubei/v1/browse?alt=json&key=" + urllib.parse.quote(KEY, safe="")
+
 DEFAULT_URLS = ("https://charts.youtube.com/charts/TopSongs/in/weekly/,"
                 "https://charts.youtube.com/charts/TopSongs/in/,"
                 "https://charts.youtube.com/charts/TopSongs/")
@@ -51,12 +58,14 @@ def chart_key(c: dict) -> str:
     return f"{c['type']}:{c['country']}:{c['period']}"
 
 
-def body(c: dict) -> dict:
+def body(c: dict, version: str = "2.0") -> dict:
+    """What the charts web page sends: the chart choice is a URL-style string ('query'), not separate fields."""
     gl = c["country"].upper() if c["country"] != "global" else "US"
-    return {"context": {"client": {"clientName": "WEB_MUSIC_ANALYTICS", "clientVersion": "2.0", "hl": "en", "gl": gl}},
-            "browseId": "FEmusic_analytics_charts_home",
-            "query": f"perspective=CHART&chart_params_country_code={c['country']}&chart_params_chart_type={c['type']}"
-                     f"&chart_params_period_type={c['period']}"}
+    cid = "weekly:0:0" + (f":{c['country']}" if c["country"] != "global" else "")
+    q = f"chart_params_type=WEEK&perspective=CHART&flags=viral_video_chart&selected_chart={c['type']}&chart_params_id={cid}"
+    return {"context": {"client": {"clientName": "WEB_MUSIC_ANALYTICS", "clientVersion": version, "hl": "en", "gl": gl, "theme": "MUSIC"},
+                        "capabilities": {}, "query": q},
+            "browseId": "FEmusic_analytics_charts_home", "query": q}
 
 
 def _text(v) -> str:
@@ -118,18 +127,19 @@ async def fetch_json(c: dict, post=None) -> dict:
            "Referer": "https://charts.youtube.com/"}
     rl = relays()
     order = [(rl[(next(_rr) + i) % len(rl)], True) for i in range(len(rl))] if rl else []
-    order.append((API, False))
+    order.append((api(), False))
     errs: list[str] = []
     for n, (target, via) in enumerate(order, 1):
-        try:
-            if via:
-                url = target + ("&" if "?" in target else "?") + "url=" + urllib.parse.quote(API, safe="")
-                return await post(url, dict(hdr, **{"X-Proxy-Secret": secret}), body(c))
-            return await post(target, hdr, body(c))
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            errs.append(f"{'relay ' + str(n) if via else 'direct'}: {str(e)[:40]}")
+        for ver in VERSIONS:
+            try:
+                if via:
+                    url = target + ("&" if "?" in target else "?") + "url=" + urllib.parse.quote(api(), safe="")
+                    return await post(url, dict(hdr, **{"X-Proxy-Secret": secret}), body(c, ver))
+                return await post(target, hdr, body(c, ver))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{'relay ' + str(n) if via else 'direct'} v{ver}: {str(e)[:30]}")
     raise RuntimeError("; ".join(errs) or "nothing tried")
 
 
