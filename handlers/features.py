@@ -419,6 +419,11 @@ async def bulk_cmd(client, message):
             await rstore.cfg_set("on", "1" if a[0] == "on" else "0")
         elif a[:1] == ["crawl"] and a[1:2] in (["on"], ["off"]):
             await rstore.cfg_set("crawl", "1" if a[1] == "on" else "0")
+        elif a[:1] == ["charts"] and a[1:2] in (["on"], ["off"]):
+            await rstore.cfg_set("charts", "1" if a[1] == "on" else "0")
+        elif a[:1] == ["charts"] and a[1:2] == ["now"]:
+            await rstore.call("DEL", bulk.P + "charts_done")
+            return await message.reply_text("📈 All charts will be fetched again now (the crawler machine does it within a minute, then the songs go to the front of the queue).")
         elif a[:1] == ["pace"] and len(a) == 2 and a[1].replace(".", "", 1).isdigit():
             await rstore.cfg_set("pace", str(max(0.0, min(float(a[1]), 120))))
         elif a[:1] == ["clearqueue"]:
@@ -434,7 +439,7 @@ async def bulk_cmd(client, message):
             d = await rstore.diagnostics()
             return await message.reply_text(f"Redis: {'✅' if d.get('ok') else '❌ ' + d.get('error', '')} · ping {d.get('ping_ms', '—')} ms · memory {d.get('memory', '?')} · "
                                             f"connections made {d['connects']} · errors {d['errors']}")
-        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed · /bulk clearqueue")
+        await message.reply_text(await bulk.report() + "\n\n/bulk on|off · /bulk crawl on|off · /bulk pace <seconds between songs per thread> · /bulk seed · /bulk clearqueue · /bulk charts on|off|now")
     except Exception as e:  # noqa: BLE001
         await message.reply_text(f"❌ Redis problem: {type(e).__name__}: {str(e)[:100]}")
 
