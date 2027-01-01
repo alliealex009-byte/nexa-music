@@ -328,6 +328,50 @@ def test_charts_first_fetch_relay_fallback_and_order():
     run(go())
 
 
+def test_catalogue_file_loads_once_queues_in_order_and_retries_failures():
+    import csv, gzip, io, tempfile, os
+    rows = [["p", "y", "t", "a", "v", "d"],
+            ["1", "2026", "Kesariya", "Arijit Singh", "", "0"],
+            ["1", "2026", "Unknown Song", "Nobody", "VIDEOIDAAA1", "0"],
+            ["1", "2025", "Old Known", "Lata Mangeshkar", "", "0"],
+            ["2", "2024", "Laembadgini", "Diljit Dosanjh", "", "200"],
+            ["1", "2023", "Flaky", "Singer One", "", "0"]]
+    buf = io.StringIO(); csv.writer(buf, lineterminator="\n").writerows(rows)
+    path = os.path.join(tempfile.mkdtemp(), "c.csv.gz"); open(path, "wb").write(gzip.compress(buf.getvalue().encode()))
+    flaky = {"n": 0}
+
+    def item(vid, t, a, d=240):
+        return {"videoId": vid, "title": t, "artists": [{"name": a}], "duration_seconds": d, "videoType": "MUSIC_VIDEO_TYPE_ATV"}
+
+    async def ytm(fn, *a, **kw):
+        if fn == "search":
+            q = a[0]
+            if "Kesariya" in q: return [item("KESARIYA001", "Kesariya", "Arijit Singh", 268)]
+            if "Laembadgini" in q: return [item("LAEMBADGIN1", "Laembadgini", "Diljit Dosanjh", 201)]
+            if "Flaky" in q:
+                flaky["n"] += 1
+                if flaky["n"] == 1: raise RuntimeError("429")
+                return [item("FLAKYSONG01", "Flaky", "Singer One")]
+            return []
+        if fn == "get_song":
+            return {"videoDetails": {"title": "Unknown Song (Official Video)", "lengthSeconds": "230", "musicVideoType": "MUSIC_VIDEO_TYPE_OMV",
+                                     "thumbnail": {"thumbnails": [{"url": "http://t/x.jpg"}]}}}
+
+    async def go():
+        await clean()
+        await bulk.mark_seen("yt:OLDKNOWN001", "Old Known", "Lata Mangeshkar")
+        bulk.CATALOG_FILE = path
+        assert await bulk.load_catalog(path) == 5 and await bulk.load_catalog(path) == 0           # loaded once
+        note = await bulk.src_step(ytm, batch=10, par=2)
+        assert "3 queued" in note and "1 known" in note, note                                      # Kesariya, Unknown (video fallback), Laembadgini
+        assert int(await rstore.call("ZCARD", bulk.SRC)) == 1                                       # 'Flaky' failed once: back in the list, in place
+        order = [(await bulk.claim())["id"] for _ in range(3)]
+        assert order == ["KESARIYA001", "VIDEOIDAAA1", "LAEMBADGIN1"], order                       # Hindi 2026 first, Punjabi after
+        assert "1 queued" in await bulk.src_step(ytm, batch=10, par=2)                              # second try works
+        assert await bulk.src_step(ytm) is None                                                     # file used up: the normal crawl goes on
+    run(go())
+
+
 def test_language_check_down_puts_song_back_without_using_a_try():
     rec = {"id": "abcdefghijk", "t": "Kesariya", "a": "Arijit Singh", "d": 240, "p": 1}
 
