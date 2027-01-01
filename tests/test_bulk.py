@@ -307,7 +307,7 @@ def test_charts_first_fetch_relay_fallback_and_order():
         calls.append(url)
         if "workers.dev" in url:
             raise RuntimeError("HTTP 403")          # both relays down -> direct request
-        assert payload["browseId"] and "chart_params_country_code" in payload["query"]
+        assert payload["browseId"] and "selected_chart=TRACKS" in payload["query"] and "chart_params_id=weekly:0:0" in payload["query"] and "key=" in url
         return answer
 
     async def ytm(fn, vid):
@@ -317,7 +317,7 @@ def test_charts_first_fetch_relay_fallback_and_order():
         await clean()
         note = await charts.step(ytm, post, gap=0, year=2027)
         assert "2 queued" in note, note
-        assert sum("workers.dev" in c for c in calls) == 2 and calls[-1].startswith("https://charts.youtube.com")
+        assert sum("workers.dev" in c for c in calls) == 4 and calls[-1].startswith("https://charts.youtube.com")
         await bulk.enqueue({"id": "SWEEPSONG01", "t": "Old Hit", "a": "Lata Mangeshkar", "d": 300, "y": 2027, "p": 1})
         first = await bulk.claim()
         assert first["id"] == "AAAAAAAAAA1" and first["p"] == 0          # charts come before the year sweep
