@@ -459,21 +459,32 @@ async def chart_cmd(client, message):
     from services import bulk, rstore
 
     holder = message if message.document else (message.reply_to_message if message.reply_to_message and message.reply_to_message.document else None)
-    if not holder:
-        st = _chart_jobs.get("last")
-        return await message.reply_text(
-            "📈 <b>YouTube Charts import</b>\nOpen charts.youtube.com → Top songs → pick a week → press the download arrow, then send me the CSV file "
-            "(or several CSVs sent together, or a ZIP) with the caption <code>/chart</code> (<code>/charts</code> works too). The year comes from the file name (…20190912.csv = 2019); "
-            "add a year to override: <code>/chart 2019</code>.\nThe songs are queued in chart order for the workers (only Hindi / Punjabi / Haryanvi / "
-            "Bhojpuri are downloaded, as before).\n" + (f"\nLast import: {st['text']}" if st else ""))
     if not rstore.enabled():
         return await message.reply_text("❌ Redis is not set up (REDIS_URL).")
-    holders = [holder]
-    if getattr(holder, "media_group_id", None):  # several files sent together as one album: take them all
+    DONE_FILES = bulk.P + "chart_files"
+    holders: list = []
+    if holder:
+        holders = [holder]
+        if getattr(holder, "media_group_id", None):  # several files sent together as one album: take them all
+            try:
+                holders = [m for m in await client.get_media_group(holder.chat.id, holder.id) if m.document] or [holder]
+            except Exception:  # noqa: BLE001
+                holders = [holder]
+    else:  # plain /chart: every chart file in the recent chat that was not imported yet
         try:
-            holders = [m for m in await client.get_media_group(holder.chat.id, holder.id) if m.document] or [holder]
+            async for m in client.get_chat_history(message.chat.id, limit=80):
+                d = m.document
+                if d and (d.file_name or "").lower().endswith((".csv", ".zip")) and not await rstore.call("SISMEMBER", DONE_FILES, d.file_unique_id):
+                    holders.append(m)
         except Exception:  # noqa: BLE001
-            holders = [holder]
+            holders = []
+    if not holders:
+        st = _chart_jobs.get("last")
+        return await message.reply_text(
+            "📈 <b>YouTube Charts import</b>\nOpen charts.youtube.com → Top songs → pick a week → press the download arrow. Do that for as many weeks as you like, "
+            "send all the CSV files (or a ZIP) to me in this chat, then just send <code>/chart</code>: I take every chart file from the recent chat that I have not imported yet. "
+            "(Or use <code>/chart</code> as the caption of the files, or reply to one of them.) The year comes from the file name (…20190912.csv = 2019); "
+            "add a year to override: <code>/chart 2019</code>.\nOnly Hindi / Punjabi / Haryanvi / Bhojpuri songs are downloaded.\n" + (f"\nLast import: {st['text']}" if st else ""))
     explicit = int(message.command[1]) if len(message.command) > 1 and message.command[1].isdigit() else 0
     files: list[tuple[str, str]] = []
     seen_text: set[int] = set()
@@ -501,6 +512,11 @@ async def chart_cmd(client, message):
     if not plan:
         return await message.reply_text("❌ No chart rows found. I need the CSV from charts.youtube.com (Rank, Track Name, Artist Names … columns) and a year "
                                         "in the file name (e.g. …20190912.csv) or <code>/chart 2019</code>.")
+    try:
+        for h in holders:
+            await rstore.call("SADD", DONE_FILES, h.document.file_unique_id)
+    except Exception:  # noqa: BLE001
+        pass
     plan.sort(key=lambda x: x[0], reverse=True)
     plan.sort(key=lambda x: -x[1])  # newest year first, and inside a year the newest week first
     status = await message.reply_text(f"📈 {len(plan)} chart(s), {sum(len(p[2]) for p in plan)} rows: looking the songs up (about 1 s each), the workers start downloading as they are queued.")
