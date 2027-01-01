@@ -171,19 +171,42 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
         pass
     order = similar.rerank(last, order, radio_urls)  # the next song must be ALIKE: same singer, same language, YouTube Music's radio first
     fresh: list[Track] = []
+    try:  # lead singers of the last songs: autoplay must not keep playing songs of the same singer
+        from database import history as _hist
+
+        recent_titles = [t for t, _ in (await _hist.recent_chat(chat_id))[:5]]
+    except Exception:  # noqa: BLE001
+        recent_titles = []
+    recent_leads = {x for x in (similar.lead_of(last), *(similar.lead_of(t) for t in recent_titles)) if x}
     same_mood = [t for t in order if not similar.clashes(last, t)]  # party stays party, sad stays sad
     if len(same_mood) >= 3:
         order = same_mood  # (if almost nothing fits the mood, keep everything so autoplay never stops)
+    batch_leads: set[str] = set()
+    repeats: list[Track] = []
     for t in order:
         key = song_key(t.title)
         if t.url in seen_urls or not good_pick(t, last) or (t.duration and t.duration > config.MAX_TRACK_MINUTES * 60):
             continue
         if any(same_song(key, k) for k in seen_keys):  # the same song again, from another upload / platform
             continue
+        lead = similar.lead_of(t)
+        if lead and (lead in recent_leads or lead in batch_leads):
+            repeats.append(t)  # same lead singer as one of the last songs: only if nothing else is left
+            continue
         fresh.append(t)
         seen_keys.append(key)
+        batch_leads.add(lead)
         if len(fresh) >= BATCH:
             break
+    if len(fresh) < 3:  # never let autoplay stop: the singer repeats are the fallback (still at most one per singer)
+        for t in repeats:
+            lead = similar.lead_of(t)
+            if lead in batch_leads:
+                continue
+            fresh.append(t)
+            batch_leads.add(lead)
+            if len(fresh) >= 3:
+                break
     for t in fresh:
         t.requested_by, t.requested_name, t.video = 0, "Autoplay", last.video
     return fresh

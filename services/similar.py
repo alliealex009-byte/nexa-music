@@ -24,6 +24,19 @@ def artists_of(t: Track) -> list[str]:
     return out[:4]
 
 
+def lead_of(t: "Track | str") -> str:
+    """The LEAD singer: the first name of 'A, B - Title' (or the first channel name). '' when unknown."""
+    title = t if isinstance(t, str) else (t.title or "")
+    if " - " in title:
+        first = _SPLIT.split(title.split(" - ", 1)[0])[0]
+    elif not isinstance(t, str):
+        first = _SPLIT.split(re.sub(r"(?i)\s*-\s*topic$|vevo$|official$", "", getattr(t, "channel", "") or ""))[0]
+    else:
+        first = ""
+    first = re.sub(r"\W+", " ", first.lower()).strip()
+    return first if len(first) >= 3 else ""
+
+
 def script_of(text: str) -> str:
     """The writing system of a title (a Hindi song written in Hindi letters and a Punjabi one in Gurmukhi differ)."""
     for ch in text or "":
@@ -77,10 +90,11 @@ def fit(last: Track, cand: Track, radio_urls: set[str] | frozenset = frozenset()
     score = 0.0
     low = f"{cand.title} {getattr(cand, 'channel', '') or ''}".lower()
     mine = artists_of(last)
-    if mine and any(a in low for a in mine):
-        score += 1.2
-        if len(mine) > 1 and sum(a in low for a in mine) > 1:
-            score += 0.3
+    ll, lc = lead_of(last), lead_of(cand)
+    if ll and ll == lc:
+        score -= 0.6  # the SAME lead singer again is what autoplay must avoid: a similar song, not the next song of that singer
+    elif mine and any(a in low for a in mine):
+        score += 0.5  # the same singer only as a guest / duet partner: fine, a small plus
     if cand.url in radio_urls:
         score += 0.8
     ml, mc = mood_of(last), mood_of(cand)

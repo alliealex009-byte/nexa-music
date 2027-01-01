@@ -128,6 +128,10 @@ async def finish(rec: dict, outcome: str):
     """outcome: stored | skipped | failed (requeued up to MAX_TRIES times, then dropped)."""
     await rstore.call("HDEL", WORK, rec["id"])
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    if outcome == "later":  # not the song's fault (a helper service is down): back in the queue at the same place, no try used
+        seq = int(await rstore.call("INCR", SEQ))
+        await rstore.call("ZADD", QUEUE, _prio(rec) * 100000000 + seq, _member(rec))
+        return
     if outcome == "failed":
         n = int(await rstore.call("HINCRBY", TRIES, rec["id"], 1))
         if n < MAX_TRIES:
@@ -197,7 +201,7 @@ def _delete_later(path: str, delay: float = 5.0):
 
 
 TOP_PER_ARTIST = 20  # global hits phase: this many songs per international artist
-ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi"}, 2: {"punjabi", "haryanvi", "bhojpuri", "hindi"}, 3: {"english"}}
+ALLOWED_LANGS = {1: {"hindi", "punjabi", "haryanvi", "bhojpuri"}, 2: {"punjabi", "haryanvi", "bhojpuri", "hindi"}, 3: {"english"}}
 
 
 async def _language(rec: dict) -> "str | None":
@@ -232,7 +236,7 @@ async def process(rec: dict, fetch=None, store=None, lang_fn=None) -> tuple[str,
         lang = await lang_fn(rec)
         ph = int(rec.get("p") or 1)
         if lang is None:
-            return "failed", "language check unavailable (JioSaavn); will retry"
+            return "later", "JioSaavn is not answering, cannot check the language: put back, no try used"
         if lang and lang not in ALLOWED_LANGS.get(ph, ALLOWED_LANGS[1]):
             return "skipped", f"language {lang}: only downloaded when a user asks"
         if not lang and ph in (1, 2):
@@ -283,11 +287,14 @@ async def consume(idx: int = 0):
                     status["now"] = f"{rec['a']} - {rec['t']}"[:60]
                     outcome, note = await process(rec)
                     await finish(rec, outcome)
-                    status[{"stored": "stored", "skipped": "skipped"}.get(outcome, "failed")] += 1
-                    if outcome == "failed":
+                    if outcome == "later":
                         status["last_error"] = note[:100]
+                    else:
+                        status[{"stored": "stored", "skipped": "skipped"}.get(outcome, "failed")] += 1
+                        if outcome == "failed":
+                            status["last_error"] = note[:100]
                     log.info("bulk %s: %s", outcome, note)
-                    pause = float(await rstore.cfg_get("pace", "1")) * (0.7 + 0.6 * random.random())
+                    pause = 45.0 if outcome == "later" else float(await rstore.cfg_get("pace", "1")) * (0.7 + 0.6 * random.random())
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -489,6 +496,74 @@ async def clear_queue() -> int:
                 pass
             await rstore.call("ZREM", QUEUE, raw)
             n += 1
+
+
+# ------------------------------------------------------------------------------------------------ YouTube Charts CSV import
+def parse_chart_csv(text: str) -> list[dict]:
+    """The CSV of a YouTube Charts 'Top songs' week (the download button on charts.youtube.com):
+    Rank,Previous Rank,Track Name,Artist Names,Periods on Chart,Views,Growth,YouTube URL  ->  rows in chart order."""
+    import csv
+    import io
+
+    out = []
+    for r in csv.DictReader(io.StringIO(text.lstrip("\ufeff"))):
+        title = (r.get("Track Name") or "").strip()
+        artists = [a.strip() for a in (r.get("Artist Names") or "").split("&") if a.strip()]
+        if not title or not artists:
+            continue
+        m = re.search(r"[?&]v=([\w-]{11})", r.get("YouTube URL") or "")
+        out.append({"rank": int(str(r.get("Rank") or "0").strip() or 0), "title": title, "artists": artists, "vid": m.group(1) if m else ""})
+    return out
+
+
+def chart_year(name: str, explicit: int = 0) -> int:
+    """2019 from 'youtube-charts-top-songs-in-weekly-20190912.csv'."""
+    if 1990 <= explicit <= 2100:
+        return explicit
+    m = re.search(r"(19[89]\d|20[0-9]\d)(?:0[1-9]|1[0-2])[0-3]\d", name or "")
+    return int(m.group(1)) if m else 0
+
+
+async def import_chart(rows: list[dict], year: int, ytm=None, gap: float = 1.2, progress=None) -> dict:
+    """Queue the songs of one chart week, in chart order, under that year. Each row is looked up on YouTube Music (official audio version
+    with its real length); rows that are already known are not looked up again."""
+    from services import audio_provider
+
+    ytm = ytm or _ytm
+    res = {"rows": len(rows), "queued": 0, "known": 0, "unresolved": 0, "skipped": 0}
+    for i, row in enumerate(rows):
+        lead = row["artists"][0]
+        if await rstore.call("SISMEMBER", SEEN_A, song_hash(row["title"], lead)):
+            res["known"] += 1
+            continue
+        try:
+            found = await ytm("search", f"{row['title']} {lead}", filter="songs", limit=6)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            res["unresolved"] += 1
+            await asyncio.sleep(gap * 3)
+            continue
+        pick = None
+        names = [a.lower() for a in row["artists"]]
+        for it in found or []:
+            its = " ".join(a.get("name", "") for a in it.get("artists") or []).lower()
+            if audio_provider._title_match(row["title"], it.get("title") or "", close_length=True) and any(n.split()[0] in its for n in names if n.split()):
+                pick = it
+                break
+        rec = parse_track(pick, year=year) if pick else None
+        if not pick:
+            res["unresolved"] += 1
+        elif not rec:
+            res["skipped"] += 1
+        else:
+            rec["p"] = 1
+            r = await enqueue(rec)
+            res["queued" if r == 1 else "known"] += 1
+        if progress and i % 20 == 19:
+            await progress(res)
+        await asyncio.sleep(gap)
+    return res
 
 
 async def crawl_loop():
