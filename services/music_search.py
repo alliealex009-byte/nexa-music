@@ -554,15 +554,20 @@ def _like_others(query: str, tracks: list[Track]) -> list[Track] | None:
     sims = [similarity(query, t.title or "") for t in tracks]
     best = max(sims, default=0)
     ref = max((t.duration for t, sm in zip(tracks, sims) if t.duration and t.duration <= 480 and sm >= best - 0.15), default=0)
+    # Nothing in the results shares the typed words (a lyric line "acha chalta hu duaon mein yaad rakhna", a badly spelt
+    # title): YouTube understood it, so its own order is trusted instead of throwing every result away.
+    blind = best < 0.75
     for t in tracks:
         title = t.title or ""
         if t.pinned:
             return None  # the catalog named the exact upload: the normal ordering keeps it first
+        if blind and t.duration and not 100 <= t.duration <= 720:
+            continue  # trusting YouTube blindly: still never a clip, a reel or an hour-long mix
         if ref and t.duration and t.duration < 0.72 * ref:
             continue  # a clip / cut-down version of a song whose full upload is in the results
         if (t.duration and t.duration < SHORT_SECONDS) or "/shorts/" in (t.url or "") or "#shorts" in title.lower():
             continue
-        if title.count("#") >= 4 or (is_altered(title) and not ask) or similarity(query, title) < 0.45:
+        if title.count("#") >= 4 or (is_altered(title) and not ask) or (not blind and similarity(query, title) < 0.45):
             continue
         return [t] + [x for x in tracks if x is not t]
     return None
