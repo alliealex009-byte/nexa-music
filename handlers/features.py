@@ -403,6 +403,31 @@ async def aaru_cmd(client, message):
                              "\n\n/aaru add &lt;name&gt; &lt;url&gt; &lt;key&gt;\n/aaru remove &lt;name&gt;\n/aaru test")
 
 
+@Client.on_message(filters.command(["ai"]))
+async def ai_cmd(client, message):
+    """Owner only: the local AI that polishes autoplay. /ai · /ai on · /ai off"""
+    if not message.from_user or not is_owner(message.from_user.id):
+        return
+    from services import localai, rstore
+
+    if not rstore.enabled():
+        return await message.reply_text("❌ The AI needs the shared Redis (REDIS_URL).")
+    a = [x.lower() for x in message.command[1:]]
+    if a[:1] in (["on"], ["off"]):
+        await rstore.cfg_set("ai", "1" if a[0] == "on" else "0")
+    worker = await rstore.call("GET", localai.ALIVE)
+    st = await rstore.call("HGETALL", localai.STAT) or []
+    st = {rstore.s(st[i]): rstore.s(st[i + 1]) for i in range(0, len(st) - 1, 2)}
+    sw = await rstore.cfg_get("ai", "1")
+    await ui.reply(
+        message,
+        "🤖 <b>Local AI for autoplay</b>\n"
+        f"Switch: {'on' if sw != '0' else 'OFF'}\n"
+        f"Worker: {('✅ ' + rstore.s(worker)) if worker else '❌ none answering (set OLLAMA_URL in .env.worker on the VPS with Ollama)'}\n"
+        f"Used: {st.get('used', 0)} · unclear answers: {st.get('unclear', 0)} · too slow: {st.get('timeout', 0)}\n\n"
+        "/ai on · /ai off")
+
+
 @Client.on_message(filters.command(["bulk"]))
 async def bulk_cmd(client, message):
     """Owner only: the 2,000,000-song catalogue. /bulk · on|off · crawl on|off · pace <s> · seed · redis"""

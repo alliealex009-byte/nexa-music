@@ -140,8 +140,8 @@ async def control_cb(client: Client, q: CallbackQuery):
         return await _safe_answer(q, {"none": "Nothing is playing.", "skipped": "⏭ Skipping…",
                                       "voted": f"🗳 Vote counted: {n}/{need}"}[state], show_alert=state == "none")
     if action in ("more", "back"):
-        await _rerender(q, settings, more=action == "more")
-        return await _safe_answer(q, )
+        asyncio.ensure_future(_safe_answer(q))  # stop the button's spinner first, then switch the page
+        return await _rerender(q, settings, more=action == "more", image=False)
 
     if not await can_control_uid(client, chat_id, q.from_user.id, settings):
         return await _safe_answer(q, "Only admins or authorized users can do this.", show_alert=True)
@@ -149,43 +149,63 @@ async def control_cb(client: Client, q: CallbackQuery):
     if cur is None and action != "stop":
         return await _safe_answer(q, "Nothing is playing.", show_alert=True)
     try:
+        # Every button is answered FIRST (the spinner stops at once); the slow part (voice chat call, card redraw) follows.
         if action == "pause":
-            ok = await player.pause(chat_id)
-            await _safe_answer(q, "Paused" if ok else "Couldn't pause — try /skip or /play again", show_alert=not ok)
+            await _safe_answer(q, "Paused")
+            if not await player.pause(chat_id):
+                await _tell(client, chat_id, "Couldn't pause — try /skip or /play again")
+            else:
+                await _rerender(q, settings, image=False)  # buttons flip at once; the picture follows from the state hook
         elif action == "resume":
-            ok = await player.resume(chat_id)
-            await _safe_answer(q, "Resumed" if ok else "Couldn't resume — try /skip or /play again", show_alert=not ok)
+            await _safe_answer(q, "Resumed")
+            if not await player.resume(chat_id):
+                await _tell(client, chat_id, "Couldn't resume — try /skip or /play again")
+            else:
+                await _rerender(q, settings, image=False)
         elif action == "skip":
             await _safe_answer(q, "⏭ Skipping…")  # answer first: a slow download would make the button id expire
             await player.skip(chat_id)
         elif action == "stop":
-            await player.stop(chat_id)
             await _safe_answer(q, "Stopped")
+            await player.stop(chat_id)
         elif action in ("seekb", "seekf"):
-            new = await player.seek(chat_id, -10 if action == "seekb" else 10)
-            await _safe_answer(q, "Can't seek here" if new is None else f"At {new // 60}:{new % 60:02d}")
+            await _safe_answer(q, "⏪ -10s" if action == "seekb" else "⏩ +10s")
+            await player.seek(chat_id, -10 if action == "seekb" else 10)
         elif action in ("mute", "unmute"):
+            await _safe_answer(q, "Muted" if action == "mute" else "Unmuted")
             ok = await (player.mute if action == "mute" else player.unmute)(chat_id)
-            await _rerender(q, settings)
-            await _safe_answer(q, ("Muted" if action == "mute" else "Unmuted") if ok else "Couldn't do that", show_alert=not ok)
+            if ok:
+                await _rerender(q, settings, image=False)
+            else:
+                await _tell(client, chat_id, "Couldn't do that")
         elif action == "loop":
             nxt_mode = {"off": "track", "track": "queue", "queue": "off"}[queue_manager.loop_mode(chat_id)]
             queue_manager.set_loop(chat_id, nxt_mode)
-            await _rerender(q, settings)
             await _safe_answer(q, f"Loop: {nxt_mode}")
+            await _rerender(q, settings, image=False)
         elif action == "shuffle":
             n = queue_manager.shuffle(chat_id)
             await _safe_answer(q, f"Shuffled {n} tracks" if n else "The queue is empty")
         elif action == "autoplay":
-            await groups_db.set_setting(chat_id, "autoplay", not settings["autoplay"])
-            settings = await groups_db.get_settings(chat_id)
-            await _rerender(q, settings)
-            await _safe_answer(q, "Autoplay " + ("on" if settings["autoplay"] else "off"))
+            new = not settings["autoplay"]
+            await _safe_answer(q, "Autoplay " + ("on" if new else "off"))
+            await groups_db.set_setting(chat_id, "autoplay", new)
+            await _rerender(q, await groups_db.get_settings(chat_id), image=False)
         else:
             await _safe_answer(q, )
     except Exception:
         log.exception("control button failed")
         await _safe_answer(q, "That didn't work.", show_alert=True)
+
+
+async def _tell(client, chat_id: int, text: str):
+    """A failure after the button was already answered: say it in the chat for a moment."""
+    try:
+        m = await client.send_message(chat_id, f"⚠️ {text}")
+        await asyncio.sleep(6)
+        await m.delete()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _in_more_page(q: CallbackQuery) -> bool:
@@ -196,12 +216,12 @@ def _in_more_page(q: CallbackQuery) -> bool:
         return False
 
 
-async def _rerender(q: CallbackQuery, settings: dict, more: bool | None = None):
+async def _rerender(q: CallbackQuery, settings: dict, more: bool | None = None, image: bool = True):
     """Refresh the card's buttons (and caption, if it is the live card) after a control changed."""
     chat_id, msg_id = q.message.chat.id, q.message.id
     card = nowplaying.cards.get(chat_id)
     if card and card.message_id == msg_id:
-        await nowplaying.refresh(chat_id, more=more)  # None keeps whichever page the live card is on
+        await nowplaying.refresh(chat_id, more=more, image=image)  # None keeps whichever page the live card is on
     else:
         if more is None:
             more = _in_more_page(q)
