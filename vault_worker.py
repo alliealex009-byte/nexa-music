@@ -100,6 +100,10 @@ async def main():
         from services import bulk
 
         bulk.start_worker(threads)
+        from services import localai
+
+        if localai.start_worker():
+            log.info("local AI (Ollama %s) is serving autoplay ranking requests", config.OLLAMA_MODEL)
         log.info("bulk catalogue: %s download thread(s) + crawler (one machine crawls at a time)", threads)
     else:
         log.info("bulk catalogue is OFF here: REDIS_URL is not set")

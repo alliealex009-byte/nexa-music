@@ -59,7 +59,7 @@ BACKUP_INTERVAL_MINUTES = _int("BACKUP_INTERVAL_MINUTES", 30)
 
 OWNER_ID = _int("OWNER_ID")
 BOT_NAME = os.getenv("BOT_NAME", "RIA Music")
-VERSION = "7.28"
+VERSION = "7.29"
 SUPPORT_GROUP = _str("SUPPORT_GROUP").lstrip("@")  # empty = hide the Support button
 UPDATES_CHANNEL = _str("UPDATES_CHANNEL").lstrip("@")  # empty = hide the Updates button
 DEFAULT_BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "welcome.jpg")
@@ -143,8 +143,14 @@ VAULT_FADE = os.getenv("VAULT_FADE", "1") != "0"  # soft start (0.8 s) and soft 
 VAULT_SEARCH = True  # search the vault before YouTube/JioSaavn (owner: /vault search on|off)
 VAULT_BITRATE = os.getenv("VAULT_BITRATE", "192k")
 VAULT_MAX_MB = _int("VAULT_MAX_MB", 19)  # Telegram bots can fetch back at most 20 MB
-CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 7 * 86400)  # a song not played for this long leaves the cache
-CACHE_MAX_MB = _int("CACHE_MAX_MB", 10240)  # total cache size cap; the least recently used songs go first
+CACHE_MAX_AGE = _int("CACHE_MAX_AGE", 45 * 86400)  # a song not played for this long leaves the cache (45 days)
+CACHE_MAX_MB = _int("CACHE_MAX_MB", 43008)  # total cache size cap (42 GB); the least played / least recently used songs go first
+CACHE_REPLAY_DAYS = _int("CACHE_REPLAY_DAYS", 2)  # every replay of a cached song buys it this many extra days before it is cleaned
+TG_WORKERS = _int("TG_WORKERS", 64)  # button presses / commands handled at the same time (Pyrogram's default of ~6 made buttons wait in line)
+# Local AI (Ollama on the worker machine) that polishes autoplay. Runs on a worker and talks to the main bot through Redis.
+OLLAMA_URL = os.getenv("OLLAMA_URL", "").strip().rstrip("/")  # on the worker only, e.g. http://host.docker.internal:11434
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
+AI_WAIT = _int("AI_WAIT", 40)  # seconds the main bot waits for the AI's answer before using its normal order
 CACHE_MIN_FREE_PCT = _int("CACHE_MIN_FREE_PCT", 10)  # also evict when the disk has less than this % free
 MAX_TG_FILE_MB = _int("MAX_TG_FILE_MB", 200)
 CARD_WIDTH = _int("CARD_WIDTH", 0)  # width (px) of the cards sent to chats; 0 = full size (1280). Smaller opens faster

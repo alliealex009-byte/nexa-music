@@ -23,6 +23,7 @@ bot = Client(
     bot_token=config.BOT_TOKEN,
     plugins=dict(root="handlers"),
     workdir=config.DATA_DIR,
+    workers=config.TG_WORKERS,  # the default (~6) lets a few slow downloads block every button press
 )
 
 from services.helpers import tg_proxy_dict  # noqa: E402
@@ -205,6 +206,7 @@ async def main():
     loop.create_task(health.backup_loop())
     health.start_hang_guard()
     audio_provider.in_use_fn = player.sources_in_use
+    audio_provider._hits_load()
     audio_provider.purge_cache()
 
     log.info("Bot started as @%s", me.username)

@@ -11,6 +11,9 @@ services:
       - DB_PATH=/app/data/worker.db
       # its own JioSaavn service first (never rate-limited by others), the public servers only as a back-up
       - SAAVN_API_BASE=http://jiosaavn-api:3000/api,https://saavn.sumit.co/api,https://saavn.dev/api
+    # lets the worker reach a local Ollama (AI) that runs on this machine: OLLAMA_URL=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./worker-data:/app/data
     depends_on:
