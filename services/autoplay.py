@@ -81,6 +81,8 @@ async def _from_saavn(last: Track) -> list[Track]:
 async def _from_youtube(last: Track) -> list[Track]:
     if last.source == "saavn":  # no YouTube id to build a radio from: search by the song itself
         base = last.title.split(" - ", 1)[-1]
+        if base.strip().lower() in ("", "unknown", "unknown title"):
+            return []  # "Unknown similar songs" played a random song before
         return await music_search.search(f"{base} similar songs", BATCH * 3, allow_keys=False)
     return await music_search.related(last, BATCH * 3)
 

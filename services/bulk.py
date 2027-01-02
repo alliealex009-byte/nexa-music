@@ -634,6 +634,7 @@ async def load_catalog(path: str | None = None, force: bool = False) -> int:
         return 0  # another machine is loading it
     try:
         ver, rows = await asyncio.to_thread(catalog_rows, path)
+        await rstore.call("DEL", SRC)  # a new file: the waiting list is rebuilt in the file's order (songs already done are skipped again in seconds)
         added = 0
         for i in range(0, len(rows), 400):
             args = ["ZADD", SRC, "NX"]
@@ -646,40 +647,100 @@ async def load_catalog(path: str | None = None, force: bool = False) -> int:
         await rstore.call("DEL", SRC_LOAD)
 
 
-async def _row_to_record(ytm, row: dict) -> tuple[str, dict | None]:
-    """('queued'|'known'|'missing', record). Raises when YouTube Music cannot be asked (the row must be tried again later)."""
+def _row_hash(member) -> str:
+    try:
+        r = json.loads(rstore.s(member))
+        first = re.split(r"\s*(?:&|,| feat\.?| ft\.?| x |;)\s*", r["a"])[0]
+        return song_hash(r["t"], first)
+    except Exception:  # noqa: BLE001
+        return "-"
+
+
+async def _from_link(ytm, row: dict, title: str, artists: list[str], year: int, secs: int) -> dict | None:
+    """The dataset's own YouTube link, checked before it is trusted: it must still play, be an official song upload (not a user upload,
+    cover, lyric edit ...), carry this title and have about this length. Anything else -> None and the normal search is used."""
     from services import audio_provider
 
+    vid = (row.get("v") or "").strip()
+    if not re.fullmatch(r"[\w-]{11}", vid):
+        return None
+    try:
+        info = await ytm("get_song", vid)
+    except Exception:  # noqa: BLE001  (a dead / private video raises: the search below finds the song instead)
+        return None
+    info = info or {}
+    det = info.get("videoDetails") or {}
+    status = (info.get("playabilityStatus") or {}).get("status")
+    if not det or (status and status != "OK") or not audio_provider._title_match(title, det.get("title") or "", close_length=True):
+        return None
+    rec = parse_track({"videoId": vid, "title": title, "artists": [{"name": n} for n in artists], "videoType": det.get("musicVideoType"),
+                       "duration_seconds": int(det.get("lengthSeconds") or 0), "thumbnails": (det.get("thumbnail") or {}).get("thumbnails") or [{}]},
+                      year=year)
+    if not rec or (det.get("title") and not clean.is_clean(det["title"])):
+        return None
+    if secs and abs(rec["d"] - secs) > 30:
+        return None  # another cut (extended / film version): the search decides
+    return rec
+
+
+async def _row_to_record(ytm, row: dict) -> tuple[str, dict | None]:
+    """('queued'|'known'|'missing', record). The dataset's YouTube link is tried FIRST (checked, see _from_link); without a usable link the
+    official song is searched on YouTube Music. Raises when YouTube Music cannot be asked (the row must be tried again later)."""
     title, artists = row["t"], [x.strip() for x in re.split(r"\s*(?:&|,| feat\.?| ft\.?| x |;)\s*", row["a"]) if x.strip()] or [row["a"]]
     year, phase, secs = int(row.get("y") or 0), int(row.get("p") or 1), int(float(row.get("d") or 0))
     if await rstore.call("SISMEMBER", SEEN_A, song_hash(title, artists[0])):
         return "known", None
-    found = await ytm("search", f"{title} {artists[0]}", filter="songs", limit=6)
-    pick = _pick(found, title, artists, secs)
-    rec = parse_track(pick, year=year) if pick else None
-    if not pick and row.get("v"):  # not found as a song: the dataset's own YouTube video, only when its title really is this song
-        det = ((await ytm("get_song", row["v"])) or {}).get("videoDetails") or {}
-        if det and audio_provider._title_match(title, det.get("title") or "", close_length=True):
-            rec = parse_track({"videoId": row["v"], "title": title, "artists": [{"name": n} for n in artists], "videoType": det.get("musicVideoType"),
-                               "duration_seconds": int(det.get("lengthSeconds") or 0), "thumbnails": (det.get("thumbnail") or {}).get("thumbnails") or [{}]},
-                              year=year)
+    if row.get("v") and await rstore.call("SISMEMBER", SEEN, row["v"]):
+        return "known", None
+    rec = await _from_link(ytm, row, title, artists, year, secs)
+    if rec:
+        rec["_link"] = 1
+    else:
+        found = await ytm("search", f"{title} {artists[0]}", filter="songs", limit=6)
+        pick = _pick(found, title, artists, secs)
+        rec = parse_track(pick, year=year) if pick else None
     if not rec:
         return "missing", None
+    linked = rec.pop("_link", 0)
     rec["p"] = phase
     rec["g"] = 0
-    return ("queued" if await enqueue(rec) == 1 else "known"), rec
+    kind = "queued" if await enqueue(rec) == 1 else "known"
+    if kind == "queued" and linked:
+        await rstore.call("HINCRBY", STAT, "src_link", 1)
+    return kind, rec
 
 
 async def src_step(ytm=None, batch: int = SRC_BATCH, par: int = SRC_PAR) -> str | None:
     """Take the next rows of the catalogue file and queue them for download. None = the whole file is used up."""
     ytm = ytm or _ytm
-    if int(await rstore.call("ZCARD", SRC)) == 0:
-        await load_catalog()
-    got = await rstore.call("ZPOPMIN", SRC, batch)
-    pairs = list(zip(got[0::2], got[1::2])) if got else []
+    await load_catalog()  # cheap: one Redis read unless the file changed (a new file replaces the waiting list)
+    pairs, skipped = [], 0
+    for _ in range(120):  # rows whose song is already known cost one Redis check, no YouTube lookup: skip them in bulk
+        got = await rstore.call("ZPOPMIN", SRC, 100)
+        chunk = list(zip(got[0::2], got[1::2])) if got else []
+        if not chunk:
+            break
+        flags = await rstore.pipeline([["SISMEMBER", SEEN_A, _row_hash(m)] for m, _ in chunk])
+        for (m, sc), known in zip(chunk, flags):
+            if int(known):
+                skipped += 1
+            else:
+                pairs.append((m, sc))
+        if len(pairs) >= batch:
+            break
+    extra = pairs[batch:]
+    pairs = pairs[:batch]
+    for i in range(0, len(extra), 200):  # the rest goes back, in place
+        args = ["ZADD", SRC, "NX"]
+        for m, sc in extra[i:i + 200]:
+            args += [rstore.s(sc), m]
+        await rstore.call(*args)
     if not pairs:
+        if skipped:
+            await rstore.call("HINCRBY", STAT, "src_known", skipped)
+            return f"catalogue: {skipped} songs already known (skipped) ({int(await rstore.call('ZCARD', SRC))} rows left)"
         return None
-    res = {"queued": 0, "known": 0, "missing": 0, "retry": 0}
+    res = {"queued": 0, "known": skipped, "missing": 0, "retry": 0}
     sem = asyncio.Semaphore(par)
 
     async def one(member, score):
@@ -688,7 +749,8 @@ async def src_step(ytm=None, batch: int = SRC_BATCH, par: int = SRC_PAR) -> str 
                 row = json.loads(rstore.s(member))
                 kind, _ = await _row_to_record(ytm, row)
                 res[kind] += 1
-                await asyncio.sleep(0.5)
+                if kind != "known":
+                    await asyncio.sleep(0.5)
             except asyncio.CancelledError:
                 await rstore.call("ZADD", SRC, "NX", rstore.s(score), member)
                 raise
@@ -833,8 +895,8 @@ async def report() -> str:
             f"Stored: {st.get('stored', '0')} (today {td.get('stored', '0')}) · gave up: {st.get('gave_up', '0')} · skipped: {st.get('skipped', '0')}\n"
             f"Waiting in the queue: {q} · being downloaded now: {work}\n"
             f"Songs known (never repeated): {seen}\n"
-            f"Indian songs file (YouTube Charts + Spotify + iTunes + Bollywood datasets, Hindi first, 2026 \u2192 1990): {int(await rstore.call('ZCARD', SRC))} rows waiting"
-            f" \u00b7 queued {st.get('src_queued', '0')} \u00b7 already known {st.get('src_known', '0')} \u00b7 not found {st.get('src_missing', '0')}\n"
+            f"Song list file (charts, Hindi, Punjabi/Haryanvi/Bhojpuri, global hits; YouTube links first): {int(await rstore.call('ZCARD', SRC))} rows waiting"
+            f" \u00b7 queued {st.get('src_queued', '0')} (by the dataset's own link: {st.get('src_link', '0')}) \u00b7 already known {st.get('src_known', '0')} \u00b7 not found {st.get('src_missing', '0')}\n"
             f"Year sweep (YouTube Music top lists, 2026 → 1990, Hindi first): step {int(rstore.s(await rstore.call('GET', SWEEP_POS)) or 0)} of {len(sweep_plan())}\n"
             f"Crawler: {arts} artists waiting · {albs} albums read · now working on phase {phase or 'seeding'} "
             f"(1 Hindi/Bollywood → 2 Punjabi+Haryanvi+Bhojpuri → 3 global all-time hits; other languages only when a user asks)\n"
