@@ -393,6 +393,81 @@ def test_language_check_down_puts_song_back_without_using_a_try():
     run(go())
 
 
+def test_dataset_link_is_tried_first_checked_and_falls_back_to_search():
+    import csv, gzip, io, tempfile, os
+    rows = [["p", "y", "t", "a", "v", "d"],
+            ["1", "2026", "Good Link Song", "Singer A", "GOODLINK001", "0"],       # link valid -> no search needed
+            ["1", "2025", "Wrong Video", "Singer B", "WRONGVID001", "0"],          # link is another song -> search
+            ["1", "2024", "Dead Video", "Singer C", "DEADVIDEO01", "0"],           # link raises -> search
+            ["1", "2023", "User Upload", "Singer D", "UGCUPLOAD01", "0"],          # not an official upload -> search
+            ["1", "2022", "Long Cut", "Singer E", "LONGCUT0001", "200"],           # other length than the file says -> search
+            ["3", "2021", "Global Hit", "Star F", "", "0"],
+            ["1", "2020", "Known Already", "Singer G", "KNOWNID0001", "0"]]
+    buf = io.StringIO(); csv.writer(buf, lineterminator="\n").writerows(rows)
+    path = os.path.join(tempfile.mkdtemp(), "c.csv.gz"); open(path, "wb").write(gzip.compress(buf.getvalue().encode()))
+    calls = {"search": [], "get_song": []}
+
+    def item(vid, t, a, d=240):
+        return {"videoId": vid, "title": t, "artists": [{"name": a}], "duration_seconds": d, "videoType": "MUSIC_VIDEO_TYPE_ATV"}
+
+    def det(t, d, vt="MUSIC_VIDEO_TYPE_OMV"):
+        return {"playabilityStatus": {"status": "OK"}, "videoDetails": {"title": t, "lengthSeconds": str(d), "musicVideoType": vt,
+                                                                        "thumbnail": {"thumbnails": [{"url": "http://t/x.jpg"}]}}}
+
+    async def ytm(fn, *a, **kw):
+        if fn == "get_song":
+            calls["get_song"].append(a[0])
+            return {"GOODLINK001": det("Good Link Song (Official Video)", 250),
+                    "WRONGVID001": det("Something Completely Different", 250),
+                    "UGCUPLOAD01": det("User Upload", 250, "MUSIC_VIDEO_TYPE_UGC"),
+                    "LONGCUT0001": det("Long Cut (Extended Mix)", 420)}.get(a[0]) if a[0] != "DEADVIDEO01" else (_ for _ in ()).throw(RuntimeError("gone"))
+        calls["search"].append(a[0])
+        q = a[0]
+        for name, vid in (("Wrong Video", "SEARCHWRONG"), ("Dead Video", "SEARCHDEAD1"), ("User Upload", "SEARCHUGC01"), ("Long Cut", "SEARCHLONG1"), ("Global Hit", "SEARCHGLOB1")):
+            if name in q:
+                return [item(vid, name, q.split(name)[1].strip(), 200 if name == "Long Cut" else 240)]
+        return []
+
+    async def go():
+        await clean()
+        await bulk.mark_seen("yt:KNOWNID0001", "Known Already", "Singer G")
+        bulk.CATALOG_FILE = path
+        await bulk.load_catalog(path)
+        note = await bulk.src_step(ytm, batch=12, par=2)
+        assert "6 queued" in note and "1 known" in note, note
+        ids = []
+        while (r := await bulk.claim()):
+            ids.append(r["id"])
+        assert ids[0] == "GOODLINK001", ids                                        # newest, taken straight from its link
+        assert set(ids) == {"GOODLINK001", "SEARCHWRONG", "SEARCHDEAD1", "SEARCHUGC01", "SEARCHLONG1", "SEARCHGLOB1"}, ids
+        assert not any("Good Link Song" in q for q in calls["search"]), calls["search"]   # the valid link needed no search
+        assert "KNOWNID0001" not in calls["get_song"]                                      # known songs cost no YouTube lookup at all
+    run(go())
+
+
+def test_new_catalogue_file_replaces_the_waiting_list_and_known_rows_are_skipped_fast():
+    import csv, gzip, io, tempfile, os
+    def mk(rows):
+        buf = io.StringIO(); csv.writer(buf, lineterminator="\n").writerows([["p", "y", "t", "a", "v", "d"]] + rows)
+        path = os.path.join(tempfile.mkdtemp(), "c.csv.gz"); open(path, "wb").write(gzip.compress(buf.getvalue().encode())); return path
+    a = mk([["1", "2026", f"Old Song {i}", f"Old Artist {i}", "", "0"] for i in range(30)])
+    b = mk([["1", "2026", f"Old Song {i}", f"Old Artist {i}", "", "0"] for i in range(30)] + [["1", "2026", "Brand New Tune", "New Artist", "", "0"]])
+    async def ytm(fn, *x, **kw):
+        if fn == "search":
+            return [{"videoId": "NEWTUNE0001", "title": "Brand New Tune", "artists": [{"name": "New Artist"}], "duration_seconds": 200, "videoType": "MUSIC_VIDEO_TYPE_ATV"}] if "Brand New" in x[0] else []
+    async def go():
+        await clean()
+        assert await bulk.load_catalog(a) == 30
+        for i in range(30):
+            await bulk.mark_seen(f"yt:OLD{i:08d}", f"Old Song {i}", f"Old Artist {i}")
+        bulk.CATALOG_FILE = b
+        assert await bulk.load_catalog(b) == 31                                    # new file: list rebuilt
+        note = await bulk.src_step(ytm, batch=12, par=2)
+        assert "1 queued" in note and "30 known" in note, note                     # 30 known rows skipped in one go
+        assert (await bulk.claim())["id"] == "NEWTUNE0001"
+    run(go())
+
+
 if __name__ == "__main__":
     if not URL:
         print("skipped: set REDIS_TEST_URL"); sys.exit(0)
