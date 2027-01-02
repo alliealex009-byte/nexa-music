@@ -60,7 +60,10 @@ def _filter():
 def _fmt(video: bool) -> str:
     if video:
         h = config.VIDEO_MAX_HEIGHT
-        return f"best[height<={h}][ext=mp4]/best[height<={h}]/best"
+        # a ready-made picture+sound file first (fast), then the best picture and the best sound joined by ffmpeg.
+        # Never a bare "best": when YouTube hides its video formats that falls back to audio only and the call shows just the logo.
+        return (f"best[height<={h}][vcodec!=none][acodec!=none][ext=mp4]/bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/"
+                f"bv*[height<={h}]+ba/b[height<={h}][vcodec!=none]")
     # AAC/m4a (~128k) is the smallest good stream: fewer bytes = faster start
     # never fall back to "best": when YouTube offers no audio-only stream that is the full HD video (70+ MB).
     # The smallest stream that has sound is enough, the call ignores the picture anyway.
@@ -101,6 +104,8 @@ def _download_work(url: str, video: bool, track: Track | None = None):
              "outtmpl": os.path.join(config.CACHE_DIR, ("v_" if video else "a_") + "%(id)s.%(ext)s"),
              "match_filter": _filter(), "continuedl": True,
              "concurrent_fragment_downloads": 4, "http_chunk_size": 10485760}
+        if video:
+            o["merge_output_format"] = "mp4"
         if hook:
             o["progress_hooks"] = [hook]
         with yt_dlp.YoutubeDL(o) as ydl:
@@ -109,6 +114,12 @@ def _download_work(url: str, video: bool, track: Track | None = None):
                 raise RuntimeError("filtered")
             _learn(track, info)
             path = ydl.prepare_filename(info)
+            try:  # a merged download ends up under the requested name (.mp4), not the name of its first part
+                done = (info.get("requested_downloads") or [{}])[0].get("filepath")
+                if done and os.path.exists(done):
+                    path = done
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 size = os.path.getsize(path) / 1048576
             except OSError:
@@ -167,9 +178,75 @@ _TEMP = (".part", ".ytdl", ".temp", ".tmp")
 in_use_fn = lambda: set()  # noqa: E731  (app.py points this at player.sources_in_use)
 
 
+# How often a cached file was played again: a song people keep asking for stays longer than one played once.
+_hits: dict[str, int] = {}
+_hits_dirty = False
+
+
+def _hits_path() -> str:
+    return os.path.join(config.DATA_DIR, "cache_hits.json")
+
+
+def _hits_load():
+    import json
+
+    try:
+        with open(_hits_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            _hits.update({str(k): int(v) for k, v in data.items()})
+    except (OSError, ValueError):
+        pass
+
+
+def _note_use(name: str):
+    global _hits_dirty
+    _hits[name] = _hits.get(name, 0) + 1
+    _hits_dirty = True
+
+
+def _hits_save(existing: set[str] | None = None):
+    """Write the counters (forgetting files that are gone). Called from the 10-minute cache maintenance."""
+    global _hits_dirty
+    import json
+
+    if existing is not None:
+        for k in [k for k in _hits if k not in existing]:
+            _hits.pop(k, None)
+            _hits_dirty = True
+    if not _hits_dirty:
+        return
+    try:
+        tmp = _hits_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_hits, f)
+        os.replace(tmp, _hits_path())
+        _hits_dirty = False
+    except OSError:
+        pass
+
+
+def keep_until(name: str, last_used: float) -> float:
+    """When a cached file is due for cleaning: 45 days after it was last played, plus a few days for every replay."""
+    extra = min(max(_hits.get(name, 1) - 1, 0), 20) * config.CACHE_REPLAY_DAYS * 86400
+    return last_used + config.CACHE_MAX_AGE + extra
+
+
 def video_id(url: str) -> str | None:
     m = _VID.search(url or "")
     return m.group(1) if m else None
+
+
+async def has_picture(path: str) -> bool:
+    """Does this file contain a video stream? (ffprobe, a fraction of a second). Unknown = assume yes, never block playback."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type",
+            "-of", "csv=p=0", path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 15)
+        return b"video" in out
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def cached_path(url: str, video: bool) -> str | None:
@@ -183,6 +260,7 @@ def cached_path(url: str, video: bool) -> str | None:
             if entry.name.startswith(prefix) and not entry.name.endswith(_TEMP) and entry.is_file() \
                     and entry.stat().st_size > 1024:
                 os.utime(entry.path)  # LRU: used now, evicted last
+                _note_use(entry.name)
                 return entry.path
     except OSError:
         pass
@@ -196,6 +274,13 @@ async def _youtube_source(track: Track, retry: bool = False) -> str | None:
     # stream URLs are locked to the IP that requested them, so with proxies in use the file is
     # downloaded through the proxy and played from disk. Without proxies, stream the URL directly.
     hit = cached_path(track.url, track.video)
+    if hit and track.video and not await has_picture(hit):
+        log.info("cached video %s has no picture: downloading it again", os.path.basename(hit))
+        try:
+            os.remove(hit)
+        except OSError:
+            pass
+        hit = None
     if hit:
         log.info("cache hit: %s (%.1f MB)", os.path.basename(hit), os.path.getsize(hit) / 1048576)
         return hit
@@ -224,6 +309,9 @@ async def _youtube_source(track: Track, retry: bool = False) -> str | None:
             path, _ = await ytdlp_util.run(_download_work(track.url, track.video, track))
             log.info("timing: download path took %.1fs", time.time() - t0)
             _after_download()
+            if track.video and os.path.exists(path) and not await has_picture(path):
+                log.warning("video download of %s has no picture stream (YouTube gave audio only)", track.url)
+                track.note = "audio_only"
             return path if os.path.exists(path) else None
         url, _ = await ytdlp_util.run(_extract_work(track.url, False, track), use_proxy=False)
         if url and not await _url_playable(url):
@@ -368,14 +456,24 @@ async def _saavn_first(track: Track) -> str | None:
     return None
 
 
-_warm: dict[str, tuple[float, str]] = {}  # track url -> (when, source) resolved ahead of time
+_warm: dict[str, tuple] = {}  # track key -> (when, source, via) resolved ahead of time
+
+
+def _wkey(track: Track) -> str:
+    """Audio and video of the same song are different files: a picture-less warm audio file must never answer /vplay."""
+    return (track.url or "") + ("#v" if track.video else "")
+
+
+def is_warm(track: Track) -> bool:
+    hit = _warm.get(_wkey(track))
+    return bool(hit and time.time() - hit[0] < 1800 and (hit[1].startswith("http") or os.path.exists(hit[1])))
 _warming: set[str] = set()
 
 
 async def prefetch(track: Track):
     """Resolve the next track's audio while the current one plays, so Skip / auto-advance start instantly."""
-    key = track.url
-    if not key or key in _warm or key in _warming:
+    key = _wkey(track)
+    if not track.url or key in _warm or key in _warming:
         return
     if track.source not in ("youtube",) and not (vault.enabled() and track.source == "saavn"):
         return
@@ -414,7 +512,7 @@ async def get_source(track: Track) -> str | None:
 
 
 async def _get_source(track: Track) -> str | None:
-    hit = _warm.pop(track.url, None) if track.url else None
+    hit = _warm.pop(_wkey(track), None) if track.url else None
     if hit and time.time() - hit[0] < 1800 and (hit[1].startswith("http") or os.path.exists(hit[1])):
         track.via = hit[2] if len(hit) > 2 else track.via
         return hit[1]
@@ -494,12 +592,14 @@ def cache_size() -> int:
 
 def purge_cache(max_age: int | None = None, keep: set[str] | None = None) -> int:
     """Delete cached files not used for max_age seconds (0 = everything). Returns count removed."""
+    custom = max_age is not None  # an explicit age (the owner's "clear now") ignores replay credit
     max_age = config.CACHE_MAX_AGE if max_age is None else max_age
     removed, now = 0, time.time()
     for path, _, used in _files(config.CACHE_DIR):
         if keep and path in keep:
             continue
-        if max_age == 0 or now - used > max_age:
+        due = now - used > max_age if custom else now > keep_until(os.path.basename(path), used)
+        if max_age == 0 or due:
             try:
                 os.remove(path)
                 removed += 1
@@ -524,7 +624,8 @@ def enforce_limits(keep: set[str] | None = None) -> int:
     import shutil
 
     removed = purge_cache(keep=keep)
-    files = sorted(_files(config.CACHE_DIR), key=lambda f: f[2])  # least recently used first
+    # least played first: a song's "last used" time is moved forward by its replays, so one-time songs go before favourites
+    files = sorted(_files(config.CACHE_DIR), key=lambda f: keep_until(os.path.basename(f[0]), f[2]))
     total = sum(sz for _, sz, _ in files)
     cap = config.CACHE_MAX_MB * 1048576
     protect = keep or set()
@@ -548,6 +649,7 @@ def enforce_limits(keep: set[str] | None = None) -> int:
                 low_disk = usage.free * 100 / usage.total < config.CACHE_MIN_FREE_PCT
         except OSError:
             pass
+    _hits_save({os.path.basename(p) for p, _, _ in _files(config.CACHE_DIR)})
     return removed
 
 

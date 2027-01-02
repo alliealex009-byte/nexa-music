@@ -262,14 +262,16 @@ async def drop(chat_id: int):
     await stop_live(chat_id, delete=True)
 
 
-async def refresh(chat_id: int, more: bool | None = None):
-    """Re-render the card right now (after pause/resume/seek/autoplay...)."""
+async def refresh(chat_id: int, more: bool | None = None, image: bool = True):
+    """Re-render the card right now (after pause/resume/seek/autoplay...). image=False: only text and buttons (instant);
+    the picture shows nothing but the play state and the progress, so page switches and toggles must not redraw it."""
     card = cards.get(chat_id)
     if not card or queue_manager.current(chat_id) is not card.track:
         return
     if more is not None:
         card.more = more
-    card.img_at = 0.0  # pause / resume / seek: redraw the picture too
+    if image:
+        card.img_at = 0.0  # pause / resume / seek: redraw the picture too
     settings = await groups_db.get_settings(chat_id)
     await _edit(chat_id, card, settings)
 

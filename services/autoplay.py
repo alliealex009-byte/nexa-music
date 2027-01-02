@@ -28,6 +28,36 @@ def good_pick(t: Track, last: Track) -> bool:
     return True
 
 
+AI_POOL = 12  # candidates shown to the local AI; it chooses the best BATCH of them
+
+
+async def _ai_alive() -> bool:
+    try:
+        from services import localai
+
+        return await localai.alive()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _ai_polish(chat_id: int, last: Track, pool: list[Track], wait: float) -> list[Track]:
+    """The AI re-orders songs autoplay already approved. Any problem: the normal order (first BATCH) is used."""
+    try:
+        from database import history
+        from services import localai
+
+        recent = [t for t, _ in (await history.recent_chat(chat_id))[:6]]
+        names = [f"{t.title} ({t.duration // 60}:{t.duration % 60:02d})" if t.duration else t.title for t in pool]
+        idx = await localai.rank(last.title, recent, names, BATCH, wait)
+        if not idx:
+            return pool[:BATCH]
+        chosen = [pool[i] for i in idx]
+        rest = [t for t in pool if t not in chosen]
+        return (chosen + rest)[:BATCH]
+    except Exception:  # noqa: BLE001
+        return pool[:BATCH]
+
+
 async def _saavn_seed(last: Track) -> str:
     """JioSaavn id of the song that just played (its own id, or the best title match)."""
     if last.source == "saavn" and last.url.startswith("saavn:"):
@@ -126,7 +156,9 @@ async def _apply_taste(chat_id: int, last: Track, order: list[Track], seen_keys:
     return sorted(pool, key=rank, reverse=True)  # stable: equal scores keep the YouTube/JioSaavn alternation
 
 
-async def pick(chat_id: int, last: Track) -> list[Track]:
+async def pick(chat_id: int, last: Track, ai_wait: float = 0) -> list[Track]:
+    """ai_wait > 0: the local AI may polish the order (only used when nothing is waiting for the result)."""
+    use_ai = ai_wait > 0 and not last.video and await _ai_alive()
     seen_urls = queue_manager.played_recently(chat_id) | {last.url}
     seen_keys = [song_key(last.title), *queue_manager.played_keys(chat_id)]
     try:  # the last hours from the database: a restart must not make the same songs come round again
@@ -196,8 +228,10 @@ async def pick(chat_id: int, last: Track) -> list[Track]:
         fresh.append(t)
         seen_keys.append(key)
         batch_leads.add(lead)
-        if len(fresh) >= BATCH:
+        if len(fresh) >= (AI_POOL if use_ai else BATCH):
             break
+    if use_ai and len(fresh) > BATCH:
+        fresh = await _ai_polish(chat_id, last, fresh, ai_wait)
     if len(fresh) < 3:  # never let autoplay stop: the singer repeats are the fallback (still at most one per singer)
         for t in repeats:
             lead = similar.lead_of(t)

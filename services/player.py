@@ -218,9 +218,43 @@ async def _on_stream_end(update):
     if chat_id in _switching or time.monotonic() - _started_at.get(chat_id, 0) < END_GRACE:
         log.info("ignoring stray stream_end in %s", chat_id)
         return
-    if queue_manager.current(chat_id) is None:
+    cur = queue_manager.current(chat_id)
+    if cur is None:
+        return
+    if await _ended_too_early(chat_id, cur, update):
         return
     await play_next(chat_id)
+
+
+_early: dict[int, tuple[str, int]] = {}  # chat -> (track url, restarts already tried)
+EARLY_SLACK = 15  # seconds: an end this far before the song's length is a dropped stream, not the end of the song
+
+
+async def _ended_too_early(chat_id: int, track: Track, update) -> bool:
+    """A "stream ended" signal also comes from a network hiccup or a hiccup of ffmpeg. Skipping on it made songs jump
+    to the next one after 10-20 seconds. If the song is clearly not finished, carry on from where it stopped instead."""
+    dur = track.duration or 0
+    if not dur or dur < 40 or queue_manager.loop_mode(chat_id) == "track":
+        return False
+    pos = position(chat_id)
+    if dur - pos <= max(EARLY_SLACK, dur * 0.08):
+        return False  # a real ending (our clock is only approximate, hence the slack)
+    if chat_id in manual_paused or chat_id in auto_paused:
+        return False
+    url, tried = _early.get(chat_id, ("", 0))
+    if url != track.url:
+        tried = 0
+    if tried >= 2:
+        log.warning("stream ended again at %ss of %ss in %s: giving up on %s", pos, dur, chat_id, track.title)
+        _early.pop(chat_id, None)
+        return False
+    _early[chat_id] = (track.url, tried + 1)
+    log.warning("stream ended early at %ss of %ss in %s (%s): resuming instead of skipping (try %s)",
+                pos, dur, chat_id, track.title, tried + 1)
+    try:
+        return await restart_current(chat_id)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _register(calls, handler):
@@ -661,7 +695,11 @@ async def _start_stream_inner(chat_id: int, track: Track, seek: int = 0, status:
     try:
         try:
             try:
+                t_play = time.monotonic()
                 await helper_for(chat_id).calls.play(chat_id, _media(src, track.video, seek))
+                if not fresh:  # switching songs inside a running call: this is the gap the listener hears
+                    _play_latency.append(time.monotonic() - t_play)
+                    del _play_latency[:-8]
             except Exception as first:
                 if not is_frozen_error(first):
                     raise
@@ -730,7 +768,8 @@ async def _autoplay_ahead(chat_id: int, track: Track):
             return
         from services import autoplay
 
-        picks = await autoplay.pick(chat_id, track)
+        budget = min(config.AI_WAIT, max(0, (track.duration or 0) - position(chat_id) - 45))  # never wait into the last seconds
+        picks = await autoplay.pick(chat_id, track, ai_wait=budget)
         cur = queue_manager.current(chat_id)
         if cur is None or cur.url != track.url or queue_manager.upcoming(chat_id):
             return  # the queue changed meanwhile: leave it alone
@@ -744,6 +783,16 @@ async def _autoplay_ahead(chat_id: int, track: Track):
 
 GAPLESS_LEAD = 0.9  # seconds before the end: the next song is started so that it begins as the soft ending finishes
 _gapless: dict[int, asyncio.Task] = {}
+_play_latency: list[float] = []  # how long the last song switches took (seconds)
+
+
+def gapless_lead() -> float:
+    """Start the next song this long before the end: the time a switch really takes on this machine (+ a small margin),
+    so the new song's soft start lines up with the old song's soft ending."""
+    if not _play_latency:
+        return GAPLESS_LEAD
+    typical = sorted(_play_latency)[len(_play_latency) // 2]
+    return max(0.4, min(2.5, typical + 0.2))
 
 
 def _gapless_cancel(chat_id: int):
@@ -768,13 +817,17 @@ async def _gapless_watch(chat_id: int, track: Track):
                 await asyncio.sleep(2)
                 continue
             remaining = track.duration - position(chat_id)
-            if remaining <= GAPLESS_LEAD + 0.15:
+            lead = gapless_lead()
+            if remaining <= lead + 0.15:
                 break
-            await asyncio.sleep(max(0.15, min(remaining - GAPLESS_LEAD, 2.0)))  # short naps: a seek is noticed quickly
-        if queue_manager.loop_mode(chat_id) != "off" or not queue_manager.upcoming(chat_id):
+            await asyncio.sleep(max(0.15, min(remaining - lead, 2.0)))  # short naps: a seek is noticed quickly
+        ahead = queue_manager.upcoming(chat_id)
+        if queue_manager.loop_mode(chat_id) != "off" or not ahead:
             return  # looping, or nothing lined up yet: the normal end-of-song handling takes over
+        if not audio_provider.is_warm(ahead[0]):
+            return  # the next song is not downloaded yet: an early start would cut this one short for nothing
         _gapless.pop(chat_id, None)
-        await play_next(chat_id, skipped=False, announce=True)
+        await play_next(chat_id, skipped=False, announce=True, quick=True)
     except asyncio.CancelledError:
         pass
     except Exception:  # noqa: BLE001
@@ -844,9 +897,9 @@ async def play_now(chat_id: int, tracks: list[Track]) -> tuple[str, int]:
     return ("playing", 0) if nxt else ("error", 0)
 
 
-async def play_next(chat_id: int, skipped: bool = False, announce: bool = True) -> Track | None:
+async def play_next(chat_id: int, skipped: bool = False, announce: bool = True, quick: bool = False) -> Track | None:
     async with _lock(chat_id):
-        return await _play_next(chat_id, skipped, announce)
+        return await _play_next(chat_id, skipped, announce, quick)
 
 
 async def _warm_cover(url: str):
@@ -867,7 +920,7 @@ async def _status(chat_id: int, key: str):
             log.exception("status hook")
 
 
-async def _play_next(chat_id: int, skipped: bool, announce: bool) -> Track | None:
+async def _play_next(chat_id: int, skipped: bool, announce: bool, quick: bool = False) -> Track | None:
     last = queue_manager.current(chat_id)
     if last and not last.video and config.SMART_DJ_ENABLED:  # how much of it was heard decides what a skip means
         try:
@@ -899,9 +952,9 @@ async def _play_next(chat_id: int, skipped: bool, announce: bool) -> Track | Non
             # somebody chose this song: suggestions picked for an older song (maybe another language) are stale.
             # When the queue runs out, autoplay will pick again, based on THIS song.
             queue_manager.drop_autoplay(chat_id)
-        if announce:
+        if announce and not quick:  # the gapless hand-over has no time for a "downloading" edit: the next song is ready
             await _status(chat_id, "downloading")
-        if await _start_stream(chat_id, nxt, status=announce):
+        if await _start_stream(chat_id, nxt, status=announce and not quick):
             fn = hooks.get("now_playing")
             if announce and fn:
                 try:
